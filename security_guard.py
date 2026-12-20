@@ -414,6 +414,7 @@ class GuardMiddleware:
         self._new_tokens = {}      # ip_key -> deque[「初めて見たcookie」の時刻]
         self._malicious = {}       # cookie値 -> deque[悪質な送信の時刻]
         self._ban_sent = set()     # 自動BANを依頼済みのcookie値
+        self._ban_tasks = set()
         self._inflight = {}        # (種別, 値) -> 処理中のリクエスト数
         self._inflight_total = 0
         self._last_prune = 0.0
@@ -498,10 +499,14 @@ class GuardMiddleware:
     async def _dispatch_with_body_limit(self, scope, receive, send, path, idents, ctx):
         headers = {k: v for k, v in scope.get('headers', [])}
         ctype = headers.get(b'content-type', b'').decode('latin-1').lower()
-        if path.startswith('/internal/'):
+        if path in ('/login', '/login_secret_8823'):
+            max_body = 8192
+        elif path.startswith('/internal/'):
             max_body = MAX_INTERNAL_BODY_BYTES
         elif 'multipart/form-data' in ctype:
             max_body = MAX_BODY_BYTES
+        elif path.startswith(('/api/dm/', '/api/groups/', '/thread/', '/create_thread')):
+            max_body = 32768
         else:
             max_body = MAX_JSON_BODY_BYTES
         try:
@@ -615,11 +620,14 @@ class GuardMiddleware:
             dq = self._malicious.setdefault(who, deque())
             _slide(dq, now, STRIKE_MEMORY)
             dq.append(now)
-            if (AUTO_BAN_ENABLED and _abuse_handler and len(dq) >= AUTO_BAN_THRESHOLD and who not in self._ban_sent):
+            if (AUTO_BAN_ENABLED and _abuse_handler and len(dq) >= AUTO_BAN_THRESHOLD
+                    and who not in self._ban_sent and len(self._ban_tasks) < 16):
                 self._ban_sent.add(who)
                 info = {'token': token, 'dev': dev, 'ip': ip, 'reason': f"{[f for f in ctx.flags if f in ('image_bomb','oversize_heavy')][0]} x{len(dq)}"}
                 try:
-                    asyncio.get_running_loop().create_task(self._run_handler(info))
+                    task = asyncio.get_running_loop().create_task(self._run_handler(info))
+                    self._ban_tasks.add(task)
+                    task.add_done_callback(self._ban_tasks.discard)
                 except RuntimeError:
                     pass
 
@@ -664,3 +672,4 @@ class GuardMiddleware:
             headers.append((b'retry-after', str(retry_after).encode()))
         await send({'type': 'http.response.start', 'status': status, 'headers': headers})
         await send({'type': 'http.response.body', 'body': body})
+

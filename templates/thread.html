@@ -1397,20 +1397,33 @@
 
         // ウェブソケット接続の瞬間（再接続時含む）に、繋がっていなかった間の新着を
         // HTTP経由で一度だけ取りこぼしなく補完する
+        let catchUpCursor = null;
+        let catchUpTimer = null;
         async function catchUpReplies() {
             if (realtimeFetchBusy) return;
             realtimeFetchBusy = true;
-            const afterId = getDomMaxReplyId();
+            if (catchUpCursor === null) catchUpCursor = getDomMaxReplyId();
             try {
-                const res = await fetch(`/thread/${threadId}/get_new_replies?after_id=${afterId}`);
-                if (!res.ok) return;
-                const data = await res.json();
-                const replies = Array.isArray(data.replies) ? data.replies : [];
-                replies.forEach(handleNewReply);
+                for (let page = 0; page < 5; page++) {
+                    const res = await fetch(`/thread/${threadId}/get_new_replies?after_id=${catchUpCursor}`);
+                    if (!res.ok) break;
+                    const data = await res.json();
+                    const replies = Array.isArray(data.replies) ? data.replies : [];
+                    replies.forEach(handleNewReply);
+                    if (!data.next_after_id || data.next_after_id <= catchUpCursor) {
+                        catchUpCursor = null;
+                        return;
+                    }
+                    catchUpCursor = data.next_after_id;
+                }
             } catch (e) {
                 console.error('新着レス補完取得エラー:', e);
             } finally {
                 realtimeFetchBusy = false;
+                if (catchUpCursor !== null) {
+                    clearTimeout(catchUpTimer);
+                    catchUpTimer = setTimeout(catchUpReplies, 1500 + Math.random() * 1000);
+                }
             }
         }
 
@@ -3041,3 +3054,4 @@ window.MY_PUBLIC_ID = {{ ((current_member.public_id if current_member else '') o
 </script>
 </body>
 </html>
+

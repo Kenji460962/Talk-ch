@@ -28,6 +28,8 @@ import re
 import secrets
 import time
 import uuid
+import flood_guard
+import ws_guard
 from datetime import datetime, timedelta
 from urllib.parse import unquote
 from typing import Callable, Optional
@@ -674,6 +676,8 @@ class GameChatManager:
     def __init__(self):
         # {room_key: {websocket: who}}  room_key = "othello:ABC123"
         self.rooms: dict[str, dict[WebSocket, dict]] = {}
+        self.peers = {}
+        self.presence_pending = set()
         # Redisが使えないときの履歴置き場
         self._mem_history: dict[str, list] = {}
 
@@ -684,19 +688,37 @@ class GameChatManager:
     async def connect(self, key: str, websocket: WebSocket, who: dict):
         await websocket.accept()
         self.rooms.setdefault(key, {})[websocket] = who
+        peer = _deps['_g']['_WSPeer'](websocket, lambda _: self.disconnect(key, websocket))
+        self.peers[websocket] = peer
+        peer.start()
+        return peer
 
     def disconnect(self, key: str, websocket: WebSocket):
         room = self.rooms.get(key)
         if room is None or websocket not in room:
             return
+        peer = self.peers.pop(websocket, None)
+        if peer:
+            peer.release()
         del room[websocket]
         if not room:
             del self.rooms[key]
         else:
-            try:
-                asyncio.get_running_loop().create_task(self.broadcast_presence(key))
-            except RuntimeError:
-                pass
+            if key not in self.presence_pending:
+                self.presence_pending.add(key)
+                asyncio.get_running_loop().call_soon(self._flush_presence, key)
+
+    def _flush_presence(self, key):
+        self.presence_pending.discard(key)
+        text = json.dumps(self.presence_payload(key), ensure_ascii=False, separators=(',', ':'))
+        for ws in list(self.rooms.get(key, {})):
+            peer = self.peers.get(ws)
+            if peer:
+                peer.enqueue(text)
+
+    def send(self, websocket, payload):
+        peer = self.peers.get(websocket)
+        return bool(peer and peer.enqueue(json.dumps(payload, ensure_ascii=False, separators=(',', ':'))))
 
     def presence_payload(self, key: str) -> dict:
         players, spectators = set(), set()
@@ -705,28 +727,24 @@ class GameChatManager:
         return {"type": "presence", "players": len(players), "spectators": len(spectators)}
 
     async def broadcast_presence(self, key: str):
-        await self._send_local(key, self.presence_payload(key))
+        if key not in self.presence_pending:
+            self.presence_pending.add(key)
+            asyncio.get_running_loop().call_soon(self._flush_presence, key)
 
     async def _send_local(self, key: str, payload: dict):
-        dead = []
+        text = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
         for ws in list(self.rooms.get(key, {})):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(key, ws)
+            peer = self.peers.get(ws)
+            if peer:
+                if payload.get('type') == 'closed':
+                    peer.enqueue_final(text)
+                else:
+                    peer.enqueue(text)
+        await asyncio.sleep(0)
 
     async def broadcast_local(self, key: str, payload: dict):
         # 同一プロセス内の接続にだけ配信する(全worker分はpublish()がRedis経由で呼び合う)
         await self._send_local(key, payload)
-        if payload.get('type') == 'closed':
-            # 対局終了: 接続を畳む(クライアントも closed を受けたら再接続しない)
-            for ws in list(self.rooms.pop(key, {})):
-                try:
-                    await ws.close()
-                except Exception:
-                    pass
 
     async def publish(self, key: str, payload: dict):
         if _redis() is None:
@@ -841,6 +859,25 @@ async def api_games_live(request: Request):
 
 @router.websocket('/ws/gamechat/{game}/{room_code}')
 async def game_chat_ws(websocket: WebSocket, game: str, room_code: str):
+    g = _deps['_g']
+    ip = g['_ip_from_ws'](websocket)
+    token = websocket.cookies.get('user_bbs_token')
+    ticket, _, _ = ws_guard.admit('game', ip, token, g['_ws_session_member'](websocket))
+    if ticket is None:
+        await websocket.close(code=1013)
+        return
+    if not flood_guard.ws_acquire(ip, token):
+        ticket.cancel()
+        await websocket.close(code=1013)
+        return
+    try:
+        await _game_chat_body(websocket, game, room_code, ticket)
+    finally:
+        flood_guard.ws_release(ip, token)
+        ticket.release()
+
+
+async def _game_chat_body(websocket: WebSocket, game: str, room_code: str, ticket):
     meta = _GAME_ROOM_META.get(game)
     code = (room_code or '').upper()
     if not meta or not re.fullmatch(r'[A-Z0-9]{6}', code):
@@ -883,24 +920,29 @@ async def game_chat_ws(websocket: WebSocket, game: str, room_code: str):
         who = {'uid': f"s:{ident['id']}", 'role': 'spectator', 'side': '', 'name': name}
     who['last'] = 0.0
 
-    await game_chat_manager.connect(key, websocket, who)
+    peer = await game_chat_manager.connect(key, websocket, who)
     try:
-        await websocket.send_json({
+        game_chat_manager.send(websocket, {
             "type": "init",
             "history": await game_chat_manager.history(key),
             "me": {"role": who['role'], "name": who['name'], "side": who['side']},
             **game_chat_manager.presence_payload(key),
         })
-    except Exception:
+        await game_chat_manager.broadcast_presence(key)
+    except BaseException:
         game_chat_manager.disconnect(key, websocket)
-        return
-    await game_chat_manager.broadcast_presence(key)
+        raise
 
     try:
         while True:
-            raw = await asyncio.wait_for(websocket.receive_text(), timeout=GAME_CHAT_IDLE_TIMEOUT)
+            raw = await _deps['_g']['_ws_receive_or_dead'](websocket, peer, GAME_CHAT_IDLE_TIMEOUT)
+            if raw is None:
+                await peer.wait_closed()
+                break
+            if not await _deps['_g']['_ws_apply_msg_limit'](ticket, websocket, raw):
+                continue
             if raw == 'ping':
-                await websocket.send_text('{"type":"pong"}')
+                peer.enqueue('{"type":"pong"}')
                 continue
             try:
                 data = json.loads(raw)
@@ -914,7 +956,7 @@ async def game_chat_ws(websocket: WebSocket, game: str, room_code: str):
                 continue
             now = time.monotonic()
             if now - who['last'] < GAME_CHAT_MIN_INTERVAL:
-                await websocket.send_json({"type": "error", "message": "少し間をあけて送信してください"})
+                game_chat_manager.send(websocket, {"type": "error", "message": "少し間をあけて送信してください"})
                 continue
             who['last'] = now
 
@@ -922,9 +964,14 @@ async def game_chat_ws(websocket: WebSocket, game: str, room_code: str):
             status = cur[0].get('status') if cur else 'finished'
             if status == 'finished':
                 await game_chat_manager.close_room(key)
+                if peer._final:
+                    try:
+                        await asyncio.wait_for(peer.dead.wait(), timeout=6)
+                    except asyncio.TimeoutError:
+                        pass
                 break
             if status != 'playing':
-                await websocket.send_json({"type": "error", "message": "対戦が始まるとチャットできます"})
+                game_chat_manager.send(websocket, {"type": "error", "message": "対戦が始まるとチャットできます"})
                 continue
 
             msg = {
@@ -935,13 +982,14 @@ async def game_chat_ws(websocket: WebSocket, game: str, room_code: str):
             await game_chat_manager.add_history(key, msg)
             await game_chat_manager.publish(key, msg)
     except asyncio.TimeoutError:
-        try:
-            await websocket.close()
-        except Exception:
-            pass
+        peer.kill(1000)
+        await peer.wait_closed()
     except WebSocketDisconnect:
-        pass
+        if ticket.violated:
+            peer.kill(1008)
+            await peer.wait_closed()
     except Exception as e:
         print(f"ゲームチャットWSエラー: {e}")
     finally:
         game_chat_manager.disconnect(key, websocket)
+
