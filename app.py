@@ -41,6 +41,7 @@ from http_limit import HttpConcurrencyLimit   # 処理中のHTTP数の制限(Web
 import uvicorn
 import redis.asyncio as aioredis
 import aiosqlite
+import load_control as load
 
 
 import points_service
@@ -119,6 +120,7 @@ REALTIME_CHANNEL = 'bbs:realtime'
 redis_client = None
 _redis_listener_task = None
 _cache_cleanup_task = None
+_load_monitor_task = None
 
 # =========================
 # AdGem Offer Wall 連携
@@ -386,7 +388,7 @@ async def _ensure_ban_schema():
 @app.on_event("startup")
 async def _startup_redis():
     global redis_client, _redis_listener_task, _cache_cleanup_task
-    global _http_client, _pv_writer_task, _db_maint_task
+    global _http_client, _pv_writer_task, _db_maint_task, _db_runtime_ready
     # 共有HTTPクライアントは「動いているイベントループ」の中で生成する必要がある。
     # ここで1度だけ作ることで、以降すべてのD1/proxycheck呼び出しが
     # 接続プールとキープアライブを再利用できるようになる。
@@ -450,6 +452,8 @@ async def _startup_redis():
     # エントリを削除する仕組みがないと稼働時間とアクセス数に比例して
     # 際限なく肥大化し、最終的にメモリ上限超過でプロセスが落ちる原因になる。
     # そのため定期的に古いエントリを掃除するバックグラウンドタスクを起動しておく。
+    global _load_monitor_task
+    _load_monitor_task = asyncio.create_task(load.monitor())
     _cache_cleanup_task = asyncio.create_task(_cleanup_memory_caches_loop())
     # アクセス解析の書き込みは専用ライター1本に集約する(スレッドを増やさない)
     _pv_writer_task = asyncio.create_task(_pv_writer())
@@ -459,17 +463,31 @@ async def _startup_redis():
     global _storage_watch_task
     await _verify_object_storage()
     _storage_watch_task = asyncio.create_task(_storage_watch_loop())
+    _db_runtime_ready = True
 
 
 @app.on_event("shutdown")
 async def _shutdown_redis():
     global redis_client, _redis_listener_task, _cache_cleanup_task
-    global _http_client, _pv_writer_task, _db_conn, _storage_watch_task
+    global _http_client, _pv_writer_task, _db_conn, _storage_watch_task, _db_runtime_ready
+    _db_runtime_ready = False
+    if _db_maint_task:
+        _db_maint_task.cancel()
+        try:
+            await _db_maint_task
+        except asyncio.CancelledError:
+            pass
     if _storage_watch_task:
         _storage_watch_task.cancel()
         try:
             await _storage_watch_task
         except (asyncio.CancelledError, Exception):
+            pass
+    if _load_monitor_task:
+        _load_monitor_task.cancel()
+        try:
+            await _load_monitor_task
+        except asyncio.CancelledError:
             pass
     await _close_read_pool()
     if _redis_listener_task:
@@ -664,8 +682,11 @@ async def _delete_r2_key(key):
 #   ・キューが上限を超えた接続(読み取りが追いつかない接続)は 1013 で切る
 #   ・1通の送信に WS_SEND_TIMEOUT 秒以上かかる接続も切る
 #   ・切断時は送信タスクをキャンセルし、キューを空にして参照を手放す
-WS_SEND_QUEUE_MAX = 64      # 1接続あたりの未送信メッセージの上限
-WS_SEND_TIMEOUT = 10.0      # 1通の送信にかけてよい秒数
+WS_SEND_QUEUE_MAX = 32
+WS_PEER_BYTES_MAX = 256 * 1024
+WS_QUEUE_BYTES_MAX = 32 * 1024 * 1024
+REPLY_RESPONSE_BYTES_MAX = 512 * 1024
+WS_SEND_TIMEOUT = 5.0
 WS_CLOSE_TIMEOUT = 3.0      # close() を待つ秒数(相手が応答しなくても固まらない)
 WS_CLOSE_OVERFLOW = 1013    # 「混雑のため切断」。クライアントは間隔を空けて再接続する
 
@@ -687,11 +708,13 @@ def _ws_dumps(payload) -> str:
 
 class _WSPeer:
     """1本のWebSocket接続に対する送信キューと送信タスク。送信はこのタスクだけが行う。"""
-    __slots__ = ('ws', '_q', '_wake', '_task', 'closed', '_on_dead', 'dead', 'close_task')
+    __slots__ = ('ws', '_q', '_wake', '_task', 'closed', '_on_dead', 'dead', 'close_task', '_bytes', '_final')
 
     def __init__(self, ws: WebSocket, on_dead):
         self.ws = ws
         self._q: deque = deque()
+        self._bytes = 0
+        self._final = False
         self._wake = asyncio.Event()
         self._task = None
         self.closed = False
@@ -700,18 +723,30 @@ class _WSPeer:
         self._on_dead = on_dead   # 接続を管理表から外すコールバック(ConnectionManager.disconnect など)
 
     def start(self):
+        load.gauges["ws_connections"] += 1
         self._task = asyncio.get_running_loop().create_task(self._run())
 
     def enqueue(self, text: str) -> bool:
         """キューに積む(待たない)。上限超過なら、この接続を切って False を返す。"""
-        if self.closed:
+        if self.closed or self._final:
             return False
-        if len(self._q) >= WS_SEND_QUEUE_MAX:
+        # Four bytes per code point is a conservative UTF-8 memory budget.
+        size = len(text) * 4
+        if (len(self._q) >= WS_SEND_QUEUE_MAX or self._bytes + size > WS_PEER_BYTES_MAX
+                or load.gauges["ws_queue_bytes"] + size > WS_QUEUE_BYTES_MAX):
+            load.metrics["ws_queue_overflow"] += 1
             self.kill(WS_CLOSE_OVERFLOW)
             return False
-        self._q.append(text)
+        self._q.append((text, size))
+        self._bytes += size
+        load.gauges["ws_queue_bytes"] += size
+        load.gauges["ws_queue_messages"] += 1
         self._wake.set()
         return True
+
+    def enqueue_final(self, text):
+        if self.enqueue(text):
+            self._final = True
 
     async def _run(self):
         try:
@@ -720,8 +755,14 @@ class _WSPeer:
                     self._wake.clear()
                     await self._wake.wait()
                     continue
-                text = self._q.popleft()
+                text, size = self._q.popleft()
+                self._bytes -= size
+                load.gauges["ws_queue_bytes"] -= size
+                load.gauges["ws_queue_messages"] -= 1
                 await asyncio.wait_for(self.ws.send_text(text), timeout=WS_SEND_TIMEOUT)
+                if self._final and not self._q:
+                    self.kill(1000)
+                    return
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -730,8 +771,14 @@ class _WSPeer:
 
     def release(self):
         """キューと送信タスクを解放する(何度呼んでも安全)。"""
+        if self.closed:
+            return
         self.closed = True
+        load.gauges["ws_connections"] -= 1
         self.dead.set()
+        load.gauges["ws_queue_bytes"] -= self._bytes
+        load.gauges["ws_queue_messages"] -= len(self._q)
+        self._bytes = 0
         self._q.clear()
         self._on_dead = None
         task, self._task = self._task, None
@@ -754,6 +801,9 @@ class _WSPeer:
                 on_dead(self)
             except Exception as e:
                 print(f"WebSocket切断処理エラー: {e}")
+        if len(_ws_close_tasks) >= 128:
+            load.metrics["ws_close_saturated"] += 1
+            return
         try:
             t = asyncio.get_running_loop().create_task(_ws_force_close(self.ws, code))
         except RuntimeError:
@@ -808,7 +858,7 @@ class ConnectionManager:
         self.active_connections.setdefault(thread_id, []).append(websocket)
         self.presence.setdefault(thread_id, {})[websocket] = member
         peer.start()
-        self._send_presence_now(thread_id)
+        self._schedule_presence(thread_id)
         return peer
 
     def disconnect(self, thread_id: int, websocket: WebSocket):
@@ -1013,9 +1063,9 @@ def _ws_session_member(websocket):
 
 async def _ws_apply_msg_limit(ticket, websocket, msg) -> bool:
     """受信1通をws_guardで判定する。True=処理してよい / False=捨てた(切断が必要な場合は閉じて例外で抜ける)。"""
-    verdict = ticket.on_message(len(msg) if isinstance(msg, (str, bytes)) else 0)
+    verdict = ticket.on_message(len(msg.encode("utf-8")) if isinstance(msg, str) else len(msg))
     if verdict == 'ok':
-        return True
+        return load.allow_ws_message()
     if verdict == 'close':
         raise WebSocketDisconnect(1008)
     return False
@@ -1139,6 +1189,12 @@ async def _validation_exception_handler(request: Request, exc: RequestValidation
     if _wants_html(request):
         return error_page(None, 400)
     return JSONResponse({"success": False, "error": "リクエストが正しくありません"}, status_code=400)
+
+
+@app.exception_handler(load.DatabaseBusy)
+async def _database_busy_handler(request: Request, exc):
+    return JSONResponse({"success": False, "error": "Service busy"}, status_code=503,
+                        headers={"Retry-After": "2", "Cache-Control": "no-store"})
 
 
 @app.exception_handler(Exception)
@@ -1488,11 +1544,49 @@ SQLITE_DB_PATH = os.environ.get('SQLITE_DB_PATH', '/var/www/app_database.db')
 _DB_WRITE_RE = re.compile(r"\s*(INSERT|UPDATE|DELETE|REPLACE)\b", re.IGNORECASE)
 
 _db_conn: aiosqlite.Connection | None = None
+_db_init_lock = asyncio.Lock()
+_db_runtime_ready = False
 # aiosqlite の1コネクションは内部的に単一スレッドで直列実行されるが、
 # 「execute→(必要なら)fetch→commit」を1トランザクションとして扱うため、
 # 呼び出し全体をこのロックで直列化し、他コルーチンの書き込みが
 # commit前に割り込まない(=読み取りが未コミットの中間状態を見ない)ようにする。
-_db_lock = asyncio.Lock()
+class SQLiteWriteLock(load.BoundedLock):
+    async def __aenter__(self):
+        await super().__aenter__()
+        conn = _db_conn
+        try:
+            if conn is not None and _db_runtime_ready:
+                deadline = time.monotonic() + load.DB_TRANSACTION
+                await load.finish_on_cancel(conn.set_progress_handler(
+                    lambda: int(time.monotonic() >= deadline), 1000))
+        except BaseException:
+            try:
+                if conn is not None and _db_runtime_ready:
+                    await load.finish_on_cancel(conn.set_progress_handler(None, 0))
+            finally:
+                await super().__aexit__(None, None, None)
+            raise
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        try:
+            conn = _db_conn
+            if conn is not None:
+                async def cleanup():
+                    if _db_runtime_ready:
+                        await conn.set_progress_handler(None, 0)
+                    # A cancelled operation may still be queued on the SQLite thread.
+                    if exc_type is not None or conn.in_transaction:
+                        await conn.rollback()
+                await load.finish_on_cancel(cleanup())
+        finally:
+            await super().__aexit__(exc_type, exc, tb)
+        if isinstance(exc, aiosqlite.OperationalError) and "interrupt" in str(exc).lower():
+            load.metrics["db_transaction_deadline"] += 1
+            raise load.DatabaseBusy() from exc
+
+
+_db_lock = SQLiteWriteLock()
 
 
 async def _get_db_conn() -> aiosqlite.Connection:
@@ -1500,18 +1594,23 @@ async def _get_db_conn() -> aiosqlite.Connection:
     (通常は _startup_db で初期化済みのものがそのまま返る)。"""
     global _db_conn
     if _db_conn is None:
-        _db_conn = await aiosqlite.connect(SQLITE_DB_PATH)
-        _db_conn.row_factory = aiosqlite.Row
-        await _db_conn.execute("PRAGMA journal_mode=WAL")
-        await _db_conn.execute("PRAGMA foreign_keys=ON")
-        await _db_conn.execute("PRAGMA synchronous=NORMAL")   # WALなら安全。コミットごとのfsyncが大幅に減る
-        await _db_conn.execute("PRAGMA busy_timeout=5000")
-        await _db_conn.execute("PRAGMA journal_size_limit=67108864")  # WALファイルの肥大防止(64MB)
-        # 8GB RAM / SSD向け。SQLiteの読み取りキャッシュを確保し、ソート用一時領域をRAMに置く。
-        await _db_conn.execute("PRAGMA cache_size=-65536")             # 64MiBのページキャッシュ
-        await _db_conn.execute("PRAGMA mmap_size=268435456")            # 読み取りmmap上限256MiB
-        await _db_conn.execute("PRAGMA temp_store=MEMORY")              # 一時テーブル・ソート用
-        await _db_conn.commit()
+        async with _db_init_lock:
+            if _db_conn is None:
+                conn = await aiosqlite.connect(SQLITE_DB_PATH)
+                try:
+                    conn.row_factory = aiosqlite.Row
+                    for pragma in (
+                        "journal_mode=WAL", "foreign_keys=ON", "synchronous=NORMAL",
+                        "busy_timeout=750", "journal_size_limit=67108864",
+                        "cache_size=-32768", "mmap_size=67108864", "temp_store=FILE",
+                    ):
+                        cursor = await conn.execute("PRAGMA " + pragma)
+                        await cursor.close()
+                    await conn.commit()
+                except BaseException:
+                    await conn.close()
+                    raise
+                _db_conn = conn
     return _db_conn
 
 
@@ -1556,7 +1655,7 @@ app.include_router(admin_db.router)
 # 「ロックを握ったまま複数文を流す処理」は従来どおり1本の書き込み用接続に残す
 # (ここは一切変えない)。読み取り接続は「コミット済みのデータ」しか見ないので、
 # 二重消費・二重購入の防止にも影響しない。
-SQLITE_READERS = max(0, int(os.environ.get('SQLITE_READERS', '3')))   # 0 なら従来動作
+SQLITE_READERS = load.number('SQLITE_READERS', 2, 0, 4)   # 0 なら従来動作
 _read_pool: "asyncio.Queue | None" = None
 _read_conns: list = []
 _SELECT_RE = re.compile(r"\s*SELECT\b", re.IGNORECASE)
@@ -1571,13 +1670,13 @@ async def _init_read_pool():
     try:
         for _ in range(SQLITE_READERS):
             c = await aiosqlite.connect(SQLITE_DB_PATH)
-            c.row_factory = aiosqlite.Row
-            await c.execute("PRAGMA busy_timeout=5000")
-            await c.execute("PRAGMA query_only=ON")            # 読み取り専用(誤って書き込まない保険)
-            await c.execute("PRAGMA cache_size=-16384")        # 1接続あたり16MiB
-            await c.execute("PRAGMA mmap_size=268435456")      # mmapはOSのページキャッシュを共有するので実メモリは増えない
-            await c.execute("PRAGMA temp_store=MEMORY")
             conns.append(c)
+            c.row_factory = aiosqlite.Row
+            await c.execute("PRAGMA busy_timeout=750")
+            await c.execute("PRAGMA query_only=ON")            # 読み取り専用(誤って書き込まない保険)
+            await c.execute("PRAGMA cache_size=-8192")
+            await c.execute("PRAGMA mmap_size=67108864")
+            await c.execute("PRAGMA temp_store=FILE")
             pool.put_nowait(c)
     except Exception as e:
         print(f"読み取り用接続の作成に失敗(従来の1接続動作で続行します): {e}")
@@ -1607,16 +1706,15 @@ async def _execute_read(sql, params):
     """SELECTを読み取り専用接続で実行する。失敗したら呼び出し側が従来経路に切り替える。"""
     global _d1_slow_query_total
     pool = _read_pool
-    conn = await pool.get()
+    conn = await load.borrow_reader(pool)
     try:
         started = time.perf_counter()
         # execute_fetchall は実行〜取得〜cursorクローズを1回のスレッド往復で済ませる
-        rows = await conn.execute_fetchall(sql, params or [])
+        rows = await load.run_sql(conn, lambda: conn.execute_fetchall(sql, params or []))
         result = [dict(r) for r in rows]
         elapsed_ms = (time.perf_counter() - started) * 1000
         if elapsed_ms >= D1_SLOW_QUERY_MS:
             _d1_slow_query_total += 1
-            print(f"SQLite 低速クエリ(読取): {elapsed_ms:.0f}ms / {' '.join(sql.split())[:160]}")
         return result
     finally:
         pool.put_nowait(conn)
@@ -1633,6 +1731,13 @@ async def execute_query(sql, params=None):
     if _read_pool is not None and sql and _SELECT_RE.match(sql):
         try:
             return await _execute_read(sql, params)
+        except load.DatabaseBusy:
+            raise
+        except aiosqlite.OperationalError as e:
+            if "interrupt" in str(e).lower() or "locked" in str(e).lower():
+                raise load.DatabaseBusy() from e
+            print(f"SQLite Query Error(読取): {e} / {sql[:200]}")
+            return []
         except Exception as e:
             print(f"SQLite Query Error(読取): {e} / {sql[:200]}")
             return []
@@ -1640,33 +1745,28 @@ async def execute_query(sql, params=None):
     is_write = bool(_DB_WRITE_RE.match(sql or ""))
 
     async with _db_lock:
-        started = time.perf_counter()
-        try:
+        async def operation():
             cursor = await conn.execute(sql, params or [])
             try:
                 if is_write:
                     await conn.commit()
-                    result = []
-                else:
-                    rows = await cursor.fetchall()
-                    result = [dict(row) for row in rows]
+                    return []
+                return [dict(row) for row in await cursor.fetchall()]
             finally:
                 await cursor.close()
 
-            elapsed_ms = (time.perf_counter() - started) * 1000
-            if elapsed_ms >= D1_SLOW_QUERY_MS:
-                _d1_slow_query_total += 1
-                print(f"SQLite 低速クエリ: {elapsed_ms:.0f}ms / {' '.join(sql.split())[:160]}")   # 改行入りSQLも1行で出す
-
-            return result
-        except Exception as e:
-            try:
-                await conn.rollback()
-            except Exception:
-                pass
+        try:
+            return await load.run_sql(conn, operation)
+        except BaseException as e:
+            await conn.rollback()
+            if isinstance(e, asyncio.CancelledError):
+                raise
+            if isinstance(e, aiosqlite.OperationalError) and (
+                "interrupt" in str(e).lower() or "locked" in str(e).lower()
+            ):
+                raise load.DatabaseBusy() from e
             print(f"SQLite Query Error: {e} / {sql[:200] if sql else sql}")
             return []
-
 
 
 _last_cpu_usage_usec = None
@@ -2496,8 +2596,8 @@ def _schedule_bind(ip, token, dev_token, device_hash, fp=None):
     now = time.time()
     if now - _BIND_THROTTLE.get(key, 0) < 300:
         return
-    _BIND_THROTTLE[key] = now
-    asyncio.create_task(_bind_banned_identity(ip, token, dev_token, device_hash, 'linked', fp))
+    if _spawn(_bind_banned_identity(ip, token, dev_token, device_hash, 'linked', fp)):
+        _BIND_THROTTLE[key] = now
 
 
 async def check_visitor_ban(request: Request, client_ip=None):
@@ -2633,10 +2733,10 @@ async def is_shadow_banned(token, dev_token, public_id, trust_member=False) -> b
             cap = (datetime.utcnow() + timedelta(days=SHADOW_LINK_DAYS)).isoformat()
             exps = [r['expires_at'] for r in origin if r.get('expires_at')]
             exp = min(cap, max(exps)) if len(exps) == len(origin) else cap
-            asyncio.create_task(_shadow_add(missing, 'linked', expires_at=exp, auto=True))
+            _spawn(_shadow_add(missing, 'linked', expires_at=exp, auto=True))
     elif random.random() < 0.01:
         # 期限切れの行を時々まとめて消す
-        asyncio.create_task(execute_query(
+        _spawn(execute_query(
             "DELETE FROM shadow_bans WHERE expires_at IS NOT NULL AND expires_at < ?", [datetime.utcnow().isoformat()]))
     if len(_SHADOW_CACHE) > 5000:
         _SHADOW_CACHE.clear()
@@ -2660,9 +2760,18 @@ _BG_TASKS = set()
 
 
 def _spawn(coro):
+    if len(_BG_TASKS) >= 64:
+        coro.close()
+        load.metrics["background_dropped"] += 1
+        return False
     t = asyncio.create_task(coro)
     _BG_TASKS.add(t)
-    t.add_done_callback(_BG_TASKS.discard)
+    def done(task):
+        _BG_TASKS.discard(task)
+        if not task.cancelled() and task.exception():
+            print(f"Background task failed: {task.exception()}")
+    t.add_done_callback(done)
+    return True
 
 
 async def _shadow_cascade(keys, reason, expires_at=None):
@@ -3409,7 +3518,7 @@ async def _consume_token(token: str, purpose: str):
 
 
 
-_PW_SEM = asyncio.Semaphore(2)   # scrypt(約32MB/100ms CPU)の同時実行を制限
+_PW_SEM = load.BoundedLock(2)   # scrypt(約32MB/100ms CPU)の同時実行を制限
 
 
 async def pw_check(hashed: str, password: str) -> bool:
@@ -3929,7 +4038,7 @@ async def update_and_get_user_counts(current_token, location, request=None):
         # D1へのHTTP往復が1回増えるだけでページ表示が体感で遅くなるため、
         # バックグラウンドで実行し、結果を待たずに人数取得へ進む
         # （カウントが自分の分だけ1人分ズレることがあるが表示上は無害）。
-        asyncio.create_task(execute_query(sql_upsert, upsert_params))
+        _spawn(execute_query(sql_upsert, upsert_params))
 
     sql_count = "SELECT COUNT(*) as cnt FROM active_users WHERE location = ? AND last_seen >= ?"
     res = await execute_query(sql_count, [location, cutoff])
@@ -3937,7 +4046,7 @@ async def update_and_get_user_counts(current_token, location, request=None):
 
     if random.random() < 0.05:
         # 古いレコードの掃除も同様にバックグラウンドへ逃がす
-        asyncio.create_task(execute_query("DELETE FROM active_users WHERE last_seen < ?", [cutoff]))
+        _spawn(execute_query("DELETE FROM active_users WHERE last_seen < ?", [cutoff]))
 
     return count
 
@@ -5689,21 +5798,20 @@ async def thread_hot_topics(request: Request, thread_id: int):
 # --- リアルタイム自動更新用API ---
 @app.get('/thread/{thread_id}/get_new_replies')
 async def get_new_replies(request: Request, thread_id: int):
+    try:
+        after_id = load.parse_after_id(request.query_params.get('after_id'))
+    except ValueError:
+        return json_resp({"success": False, "error": "Invalid after_id", "replies": []}, 400)
     client_ip = get_client_ip(request)
     if await is_banned_request(request, client_ip):
         return json_resp({"success": False, "error": "Banned"}, 403)
-
-    try:
-        after_id = int(request.query_params.get('after_id', 0))
-    except (TypeError, ValueError):
-        after_id = 0
     try:
         replies = await execute_query(
             """SELECT r.*, u.icon_path AS icon_path
                FROM replies r
                LEFT JOIN users u ON u.public_id = r.poster_public_id
                WHERE r.thread_id = ? AND r.id > ?
-               ORDER BY r.id ASC""",
+               ORDER BY r.id ASC LIMIT 200""",
             [thread_id, after_id]
         )
         if not replies:
@@ -5715,11 +5823,13 @@ async def get_new_replies(request: Request, thread_id: int):
 
         start_num = None
         if replies and any(r.get('post_num') is None for r in replies):     # 未採番の行があるときだけ数える
-            total_count_res = await execute_query("SELECT COUNT(*) as cnt FROM replies WHERE thread_id = ?", [thread_id])
-            total_reply_count = total_count_res[0]['cnt'] if total_count_res else 0
-            start_num = total_reply_count - len(replies) + 1
+            previous = await execute_query(
+                "SELECT COUNT(*) as cnt FROM replies WHERE thread_id = ? AND id < ?",
+                [thread_id, replies[0]['id']])
+            start_num = (previous[0]['cnt'] if previous else 0) + 1
 
         formatted_replies = []
+        response_bytes = 0
         for idx, r in enumerate(replies):
             reply_dict = dict(r)
             for _k in _REPLY_PRIVATE_KEYS:
@@ -5735,7 +5845,7 @@ async def get_new_replies(request: Request, thread_id: int):
 
             if reply_dict.get('content'):
                 try:
-                    content_str = str(reply_dict['content'])
+                    content_str = str(reply_dict['content'])[:8192]
                     # 1. URLのリンク化
                     content_str = re.sub(
                         r'(https?://[^\s<>]+)',
@@ -5755,9 +5865,20 @@ async def get_new_replies(request: Request, thread_id: int):
             reply_dict['is_op'] = bool(op_user_id) and reply_dict.get('user_id') == op_user_id
             if start_num is not None:
                 reply_dict['post_num'] = start_num + idx
+            for key, value in reply_dict.items():
+                if isinstance(value, str):
+                    reply_dict[key] = value[:8192 if key == 'content' else 2048]
+            size = len(json.dumps(reply_dict, ensure_ascii=False).encode('utf-8'))
+            if formatted_replies and response_bytes + size > REPLY_RESPONSE_BYTES_MAX:
+                break
+            response_bytes += size
             formatted_replies.append(reply_dict)
 
-        return {"success": True, "replies": formatted_replies}
+        return {"success": True, "replies": formatted_replies,
+                "next_after_id": formatted_replies[-1]['id'] if formatted_replies and
+                (len(replies) == 200 or len(formatted_replies) < len(replies)) else None}
+    except load.DatabaseBusy:
+        raise
     except Exception as e:
         print(f"新着レス取得エラー: {e}")
         return json_resp({"success": False, "error": "データベースエラー", "replies": []}, 500)
@@ -5771,7 +5892,7 @@ async def thread_view(request: Request, thread_id: int):
 
     # ログイン中の会員がスレを開いたら、お気に入りの「最後に開いた日時」を更新(表示を待たせないよう裏で実行)
     if request.method == 'GET' and request.session.get('member_id'):
-        asyncio.create_task(_touch_favorite_opened(request.session.get('member_id'), thread_id))
+        _spawn(_touch_favorite_opened(request.session.get('member_id'), thread_id))
 
     if request.method == 'POST':
         form = await request.form()
@@ -6135,7 +6256,7 @@ async def api_reply_retract(request: Request, reply_id: int):
 
     await _delete_r2_key(_r2_key_from_url(r.get('image_url') or ''))
     # 取り消されたレスも、スレ主のポイントに含めない
-    _schedule_revoke_rows(await _fetch_reply_bonus_rows("r.id = ?", [reply_id]), '送信取り消しされたレス')
+    await _schedule_revoke_rows(await _fetch_reply_bonus_rows("r.id = ?", [reply_id]), '送信取り消しされたレス')
     # そのスレを見ている全員の画面にも反映する
     await manager.broadcast_event(r['thread_id'], {
         "type": "reply_retracted", "reply_id": reply_id, "text": RETRACTED_TEXT,
@@ -6264,7 +6385,7 @@ async def _abone_reply(reply_id: int, text: str, thread_id=None) -> bool:
     )
     _HOT_CACHE.pop(tid, None)
     # 削除されたレスは、スレ主のポイントに含めない(付与済みのレスボーナスを取り消す)
-    _schedule_revoke_rows(await _fetch_reply_bonus_rows("r.id = ?", [reply_id]), '削除されたレス')
+    await _schedule_revoke_rows(await _fetch_reply_bonus_rows("r.id = ?", [reply_id]), '削除されたレス')
     try:
         await _delete_r2_key(_r2_key_from_url(rows[0].get('image_url') or ''))
     except Exception as e:
@@ -6480,14 +6601,9 @@ async def _revoke_reply_bonus_rows(rows: list, label: str) -> int:
         return 0
 
 
-def _schedule_revoke_rows(rows: list, label: str):
-    """画面への応答を遅らせないよう、ポイントの取り消しはバックグラウンドで行う。"""
-    if not rows:
-        return
-    try:
-        asyncio.get_running_loop().create_task(_revoke_reply_bonus_rows(rows, label))
-    except RuntimeError:
-        pass
+async def _schedule_revoke_rows(rows: list, label: str):
+    if rows:
+        await _revoke_reply_bonus_rows(rows, label)
 
 
 async def _revoke_reply_points_for_banned(public_id=None, token=None, dev_token=None) -> int:
@@ -6508,11 +6624,8 @@ async def _revoke_reply_points_for_banned(public_id=None, token=None, dev_token=
     return await _revoke_reply_bonus_rows(rows, 'BANされた人のレス')
 
 
-def _schedule_revoke_reply_points(public_id=None, token=None, dev_token=None):
-    try:
-        asyncio.get_running_loop().create_task(_revoke_reply_points_for_banned(public_id, token, dev_token))
-    except RuntimeError:
-        pass
+async def _schedule_revoke_reply_points(public_id=None, token=None, dev_token=None):
+    await _revoke_reply_points_for_banned(public_id, token, dev_token)
 
 
 async def _delete_images_in_background(urls: list):
@@ -6543,10 +6656,10 @@ async def _remove_thread_with_points(thread_id: int, delete_replies: bool = True
     if delete_replies:
         await execute_query("DELETE FROM replies WHERE thread_id = ?", [thread_id])
     _HOT_CACHE.pop(thread_id, None)
-    _schedule_revoke_rows(rows, '削除されたスレのレス')
+    await _schedule_revoke_rows(rows, '削除されたスレのレス')
     if image_rows and delete_replies:
         try:
-            asyncio.get_running_loop().create_task(_delete_images_in_background([r['image_url'] for r in image_rows]))
+            _spawn(_delete_images_in_background([r['image_url'] for r in image_rows]))
         except RuntimeError:
             pass
     try:
@@ -6563,7 +6676,7 @@ async def ban_target(public_id, ip, token, reason, dev_token=None, device_hash=N
         outcome = await delete_member_account(public_id, reason)
     if outcome == 'protected':
         return outcome
-    _schedule_revoke_reply_points(public_id, token, dev_token)
+    await _schedule_revoke_reply_points(public_id, token, dev_token)
     if outcome == 'not_found':
         # アカウントが元々無い(または既に削除済み) → 強力BAN
         await apply_strong_ban(ip, token, reason, dev_token, device_hash, fp)
@@ -7236,57 +7349,47 @@ def _dm_ws_release(member_id) -> None:
 
 @app.websocket('/ws/dm')
 async def dm_ws(websocket: WebSocket):
-    # SessionMiddlewareはWebSocketにも適用されるため、セッションから本人確認できる。
     member_id = websocket.session.get('member_id')
-    reject_reason = None
     if not member_id:
-        reject_reason = 'nosession'
-    elif await ws_is_banned(websocket):
-        reject_reason = 'banned'
-    if reject_reason:
-        # 拒否の内訳を記録する(uvicornのINFOログを止めても、原因の割合が分かるように)
-        _dm_ws_reject[reject_reason] += 1
-        _n = _dm_ws_reject['nosession'] + _dm_ws_reject['banned']
-        if _n == 1 or _n % 50 == 0:
-            print(f"/ws/dm 拒否 累計{_n}件 (セッションなし {_dm_ws_reject['nosession']} / BAN {_dm_ws_reject['banned']})")
         await websocket.close(code=1008)
         return
-    # 再接続の頻度制限とIP単位の同時接続上限(ws_guard)。会員はIPの枠で止められず、会員ID単位で数える。
-    _ticket, _wait, _why = ws_guard.admit('dm', _ip_from_ws(websocket), websocket.cookies.get('user_bbs_token'), member_id)
-    if _ticket is None:
+    ticket, _, _ = ws_guard.admit('dm', _ip_from_ws(websocket),
+                                  websocket.cookies.get('user_bbs_token'), member_id)
+    if ticket is None:
         await websocket.close(code=1013)
         return
-    # 接続数の上限。超えた分は1013(一時的に混雑)で断る。クライアントは間隔を空けて自動再接続する。
-    if not _dm_ws_acquire(member_id):
-        _ticket.cancel()
-        await websocket.close(code=1013)
-        return
+    acquired = False
     try:
+        if await ws_is_banned(websocket):
+            await websocket.close(code=1008)
+            return
+        if not _dm_ws_acquire(member_id):
+            await websocket.close(code=1013)
+            return
+        acquired = True
         peer = await dm_manager.connect(member_id, websocket)
         while True:
-            # 無通信が続く接続は切る(スリープ等で切断に気づけないまま溜まる接続を防ぐ)
             msg = await _ws_receive_or_dead(websocket, peer, DM_WS_IDLE_TIMEOUT)
-            if msg is None:   # 送信キュー溢れ等でサーバー側から切断した → すぐ抜けて枠を空ける
+            if msg is None:
                 await peer.wait_closed()
                 break
-            if not await _ws_apply_msg_limit(_ticket, websocket, msg):
+            if not await _ws_apply_msg_limit(ticket, websocket, msg):
                 continue
-            if msg == 'ping':
-                # 送信は接続ごとの送信キュー経由。False = 送信キュー溢れ等で既に切断済み
-                if not dm_manager.send_text_one(websocket, '{"type":"pong"}'):
-                    break
+            if msg == 'ping' and not dm_manager.send_text_one(websocket, '{"type":"pong"}'):
+                break
     except asyncio.TimeoutError:
         dm_manager.disconnect(member_id, websocket)
         await _ws_force_close(websocket)
     except WebSocketDisconnect:
-        if _ticket.violated:
+        if ticket.violated:
             await _ws_force_close(websocket, 1013)
-    except Exception:
-        pass
     finally:
-        dm_manager.disconnect(member_id, websocket)   # 二重に呼んでも安全(未登録なら何もしない)
-        _dm_ws_release(member_id)
-        _ticket.release()
+        dm_manager.disconnect(member_id, websocket)
+        if acquired:
+            _dm_ws_release(member_id)
+            ticket.release()
+        else:
+            ticket.cancel()
 
 
 # ---------------------------------------------------------------------
@@ -7432,8 +7535,8 @@ async def _build_chat_items(member_id: int) -> list:
             "       (SELECT COALESCE(NULLIF(m.content, ''), CASE WHEN m.image_key IS NOT NULL THEN '[画像]' END) "
             "          FROM dm_messages m WHERE m.conversation_id = c.id "
             "          ORDER BY m.id DESC LIMIT 1) AS last_content, "
-            "       (SELECT COUNT(*) FROM dm_messages m2 WHERE m2.conversation_id = c.id "
-            "          AND m2.sender_id != ? AND m2.read_at IS NULL) AS unread_count "
+            "       (SELECT COUNT(*) FROM (SELECT 1 FROM dm_messages m2 WHERE m2.conversation_id = c.id "
+            "          AND m2.sender_id != ? AND m2.read_at IS NULL LIMIT 100)) AS unread_count "
             "FROM dm_conversations c "
             "JOIN users u ON u.id = CASE WHEN c.user_a_id = ? THEN c.user_b_id ELSE c.user_a_id END "
             "WHERE (c.user_a_id = ? OR c.user_b_id = ?) AND c.last_message_at IS NOT NULL "
@@ -7447,8 +7550,8 @@ async def _build_chat_items(member_id: int) -> list:
             "  (SELECT COALESCE(NULLIF(gm.content, ''), CASE WHEN gm.image_key IS NOT NULL THEN '[画像]' END) "
             "     FROM group_messages gm WHERE gm.group_id = g.id AND gm.id > m.join_after_id "
             "     ORDER BY gm.id DESC LIMIT 1) AS last_content, "
-            "  (SELECT COUNT(*) FROM group_messages gm2 WHERE gm2.group_id = g.id "
-            "     AND gm2.id > m.last_read_id AND gm2.id > m.join_after_id AND gm2.sender_id != ?) AS unread_count "
+            "  (SELECT COUNT(*) FROM (SELECT 1 FROM group_messages gm2 WHERE gm2.group_id = g.id "
+            "     AND gm2.id > m.last_read_id AND gm2.id > m.join_after_id AND gm2.sender_id != ? LIMIT 100)) AS unread_count "
             "FROM group_members m JOIN group_chats g ON g.id = m.group_id "
             "WHERE m.user_id = ? "
             "ORDER BY COALESCE(g.last_message_at, g.created_at) DESC LIMIT 100",
@@ -7583,7 +7686,7 @@ async def api_chat_dm(request: Request, public_id: str):
                 'is_mine': m['sender_id'] == member_id,
                 'reply_to': _dm_reply_out(m),
             })
-        asyncio.create_task(execute_query(
+        _spawn(execute_query(
             "UPDATE dm_messages SET read_at = datetime('now') "
             "WHERE conversation_id = ? AND sender_id != ? AND read_at IS NULL",
             [conversation_id, member_id]
@@ -7628,7 +7731,7 @@ async def api_chat_group(request: Request, group_id: int):
     messages = [_group_msg_out(r, member_id) for r in raw]
 
     if raw and raw[-1]['id'] > membership['last_read_id']:
-        asyncio.create_task(execute_query(
+        _spawn(execute_query(
             "UPDATE group_members SET last_read_id = ? WHERE group_id = ? AND user_id = ?",
             [raw[-1]['id'], group_id, member_id]
         ))
@@ -7820,11 +7923,10 @@ async def api_dm_poll(request: Request, public_id: str):
     if err:
         return err
 
-    after_id_raw = request.query_params.get('after_id')
     try:
-        after_id = int(after_id_raw) if after_id_raw is not None else 0
-    except (TypeError, ValueError):
-        after_id = 0
+        after_id = load.parse_after_id(request.query_params.get('after_id'))
+    except ValueError:
+        return json_resp({"success": False, "error": "Invalid after_id"}, 400)
 
     target_id = await _user_id_by_public_id(public_id)
     if not target_id:
@@ -7882,6 +7984,8 @@ async def api_dm_poll(request: Request, public_id: str):
         ) or []
         return {"success": True, "messages": messages,
                 "retracted_ids": [x['id'] for x in retracted], "retracted_text": RETRACTED_TEXT}
+    except load.DatabaseBusy:
+        raise
     except Exception as e:
         print(f"DMポーリングエラー: {e}")
         return json_resp({"success": False, "error": "取得に失敗しました。"}, 500)
@@ -8557,7 +8661,19 @@ async def _ensure_perf_indexes():
     try:
         conn = await _get_db_conn()
         async with _db_lock:
-            await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_public_id ON users(public_id)")
+            for ddl in (
+                "CREATE INDEX IF NOT EXISTS idx_users_public_id ON users(public_id)",
+                "CREATE INDEX IF NOT EXISTS idx_replies_thread_id ON replies(thread_id, id)",
+                "CREATE INDEX IF NOT EXISTS idx_dm_messages_conversation_id ON dm_messages(conversation_id, id)",
+                "CREATE INDEX IF NOT EXISTS idx_dm_unread ON dm_messages(conversation_id, sender_id) WHERE read_at IS NULL",
+                "CREATE INDEX IF NOT EXISTS idx_dm_conversations_a ON dm_conversations(user_a_id, last_message_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_dm_conversations_b ON dm_conversations(user_b_id, last_message_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_group_messages_group ON group_messages(group_id, id)",
+            ):
+                try:
+                    await conn.execute(ddl)
+                except aiosqlite.OperationalError as e:
+                    print(f"[db] index setup failed: {e}")
             await conn.commit()
     except Exception as e:
         print(f"パフォーマンス用インデックス作成エラー: {e}")
@@ -8590,7 +8706,7 @@ async def _db_maintenance_loop():
             # 定期的にWALを切り詰め、DB本体とは別にWALが肥大し続けるのを防ぐ。
             conn = await _get_db_conn()
             async with _db_lock:
-                await conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                await conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
             await _dm_image_log_prune()
             # クエリプランナー用の統計を更新する(変化したテーブルだけ・短時間で終わる)
             conn = await _get_db_conn()
@@ -8996,9 +9112,9 @@ async def api_group_poll(request: Request, group_id: int):
         return json_resp({"success": False, "removed": True, "error": "このグループには参加していません。"}, 404)
 
     try:
-        after_id = int(request.query_params.get('after_id') or 0)
-    except (TypeError, ValueError):
-        after_id = 0
+        after_id = load.parse_after_id(request.query_params.get('after_id'))
+    except ValueError:
+        return json_resp({"success": False, "error": "Invalid after_id"}, 400)
     after_id = max(after_id, membership['join_after_id'], 0)
 
     rows = await execute_query(
@@ -10075,6 +10191,7 @@ async def api_admin_server_stats(request: Request):
         return json_resp({"success": False, "error": "権限がありません。"}, 403)
     try:
         data = await sysmon.collect()
+        data = {**data, 'load_control': load.snapshot()}
         if request.session.get('staff_role') == 'admin':
             data = {**data, 'detail': await sysmon.collect_detail()}
     except Exception as e:
@@ -11788,14 +11905,15 @@ async def _guard_auto_ban(info):
     BANするのは cookie 2本(user_bbs_token / bbs_dev)だけ。IP・端末特徴は対象にしない(共有回線の無関係な人を巻き込まないため)。
     一度入ると、以後は既存のBANと同じ扱い(別の識別子も自動で紐づく)。解除は既存のBAN管理から行う。"""
     await _bind_banned_identity(None, info.get('token'), info.get('dev'), None, reason=f"auto(security_guard): {info.get('reason')}")
-    _schedule_revoke_reply_points(None, info.get('token'), info.get('dev'))
+    await _schedule_revoke_reply_points(None, info.get('token'), info.get('dev'))
 
 
 security_guard.set_abuse_handler(_guard_auto_ban)
 app.add_middleware(_OriginAndHeadersMiddleware)
 app.add_middleware(security_guard.GuardMiddleware)
 # 最後に追加したものが最も外側になる。重い処理に入る前に、処理中のHTTP数を制限する。
-app.add_middleware(HttpConcurrencyLimit, limit=150, max_wait=8.0, max_queue=300)
+app.add_middleware(load.WorkLimitMiddleware)
+app.add_middleware(HttpConcurrencyLimit, limit=100, max_wait=0.25, max_queue=50)
 app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
 
 
@@ -11829,7 +11947,10 @@ if __name__ == '__main__':
         proxy_headers=True,
         forwarded_allow_ips='127.0.0.1',
         timeout_graceful_shutdown=10,
+        ws_max_size=4096,
+        ws_max_queue=4,
         ws_per_message_deflate=False,   # WebSocket圧縮を切る(接続ごとのzlib領域のメモリとCPUを節約)
         access_log=False,               # アクセスログ出力を止める(botのアクセスが多いとCPUとjournaldを圧迫する)
         log_level="warning",            # WebSocketの接続・切断などの情報ログを止める(警告・エラーとprintは残る)
     )
+

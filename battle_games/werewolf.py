@@ -345,7 +345,7 @@ async def _resolve_night(room, players) -> bool:
 
     ok = await _tx(stmts, cas=True)
     if ok and winner:
-        asyncio.create_task(_award_points(code, winner, players))
+        await _award_points(code, winner, players)
     return ok
 
 
@@ -421,7 +421,7 @@ async def _tally_votes(room, players) -> bool:
 
     ok = await _tx(all_stmts, cas=True)
     if ok and winner:
-        asyncio.create_task(_award_points(code, winner, players))
+        await _award_points(code, winner, players)
     return ok
 
 
@@ -914,3 +914,4 @@ GAME = Game(
     key='werewolf', label='人狼', router=router, lobby_path='/werewolf',
     ensure_schema=ensure_schema,
 )
+

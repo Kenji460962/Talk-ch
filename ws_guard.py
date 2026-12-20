@@ -199,13 +199,16 @@ class Ticket:
         """受信した1通を判定する。 'ok'=処理してよい / 'drop'=無視する / 'close'=切断すること。
         'close' のときは、会員/端末へのペナルティもここで記録済み。"""
         now = _now()
-        if length > MSG_HARD_LEN:
+        hard_len = 4096 if self.scope == 'game' else MSG_HARD_LEN
+        max_len = 2048 if self.scope == 'game' else MSG_MAX_LEN
+        if length > hard_len:
             return self._violate(now, VIOL_CLOSE_SCORE, force=True)
         weight = 0
-        if length > MSG_MAX_LEN:
+        if length > max_len:
             weight = VIOL_WEIGHT_LONG
         else:
-            self._tokens = min(float(MSG_BURST), self._tokens + (now - self._tok_at) * MSG_REFILL_PER_SEC)
+            refill = 1.0 if self.scope == 'game' else MSG_REFILL_PER_SEC
+            self._tokens = min(float(MSG_BURST), self._tokens + (now - self._tok_at) * refill)
             self._tok_at = now
             if self._tokens >= 1.0:
                 self._tokens -= 1.0
@@ -368,3 +371,4 @@ def _maybe_prune(now):
         if len(table) > TRACK_MAX_KEYS:
             for k in list(table)[:len(table) - TRACK_MAX_KEYS // 2]:    # 最後の砦: 古い(挿入順が先頭の)ものから半分まで捨てる
                 table.pop(k, None)
+

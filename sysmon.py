@@ -203,7 +203,10 @@ async def collect():
 # root でしか読めない値は、読めなければ項目を出さないだけにする。
 # 外部コマンドは systemctl の一覧表示だけ(引数は固定)。
 import platform
-import pwd
+try:
+    import pwd
+except ImportError:
+    pwd = None
 import socket
 import struct
 import subprocess
@@ -661,3 +664,4 @@ async def storage_history_loop():
         except Exception as e:
             print(f'[sysmon] ストレージの記録に失敗: {e!r}')
         await asyncio.sleep(600)    # 記録の間隔は record_storage 側で1時間に制限している
+
