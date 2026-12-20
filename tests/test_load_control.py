@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("FLASK_SECRET_KEY", "test-only-123456789012345678901234567890")
@@ -50,8 +51,10 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
             [(i, i) for i in range(1, 206)])
         await conn.commit()
         await app._init_read_pool()
+        app._db_runtime_ready = True
 
     async def asyncTearDown(self):
+        app._db_runtime_ready = False
         await app._close_read_pool()
         if app._db_conn:
             await app._db_conn.close()
@@ -165,6 +168,77 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
             await conn.execute("INSERT INTO tx_test VALUES (1)")
         self.assertFalse(conn.in_transaction)
         self.assertEqual(await app.execute_query("SELECT value FROM tx_test"), [])
+
+    async def test_direct_transaction_deadline_rolls_back(self):
+        conn = await app._get_db_conn()
+        await conn.execute("CREATE TABLE tx_test(value INTEGER)")
+        await conn.commit()
+        with patch.object(app, "_db_runtime_ready", True), patch.object(load, "DB_TRANSACTION", 0.05):
+            with self.assertRaises(load.DatabaseBusy):
+                async with app._db_lock:
+                    await conn.execute("INSERT INTO tx_test VALUES (1)")
+                    await conn.execute(
+                        "INSERT INTO tx_test SELECT sum(x) FROM (WITH RECURSIVE n(x) AS "
+                        "(VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT x FROM n)")
+                    await conn.commit()
+        self.assertFalse(conn.in_transaction)
+        self.assertEqual(await app.execute_query("SELECT value FROM tx_test"), [])
+        async with app._db_lock:
+            await conn.execute("INSERT INTO tx_test VALUES (2)")
+            await conn.commit()
+        self.assertEqual(await app.execute_query("SELECT value FROM tx_test"), [{"value": 2}])
+
+    async def test_points_transfer_is_atomic_and_idempotent(self):
+        conn = await app._get_db_conn()
+        await conn.executescript("""
+            ALTER TABLE users ADD COLUMN points INTEGER NOT NULL DEFAULT 0;
+            INSERT INTO users(id, public_id, points) VALUES(1,'a',100),(2,'b',0);
+        """)
+        await app.points_service.ensure_schema()
+        result = await app.points_service.transfer_points(1, 2, 30, idempotency_key="test:transfer")
+        self.assertTrue(result["success"])
+        duplicate = await app.points_service.transfer_points(1, 2, 30, idempotency_key="test:transfer")
+        self.assertTrue(duplicate["duplicate"])
+        failed = await app.points_service.transfer_points(1, 999, 10, idempotency_key="test:missing")
+        self.assertFalse(failed["success"])
+        self.assertEqual(await app.points_service.get_balance(1), 70)
+        self.assertEqual(await app.points_service.get_balance(2), 30)
+        self.assertFalse(conn.in_transaction)
+
+    async def test_game_finish_only_once(self):
+        conn = await app._get_db_conn()
+        await conn.executescript("""
+            CREATE TABLE test_game(room_code TEXT PRIMARY KEY, status TEXT, winner TEXT, updated_at TEXT);
+            INSERT INTO test_game VALUES('ABC123','playing',NULL,NULL);
+        """)
+        with patch.dict(app.game_service._RESIGNABLE_TABLES, {"test_game": False}):
+            results = await asyncio.gather(
+                app.game_service._finish_room_if_playing("test_game", "ABC123", "a"),
+                app.game_service._finish_room_if_playing("test_game", "ABC123", "b"))
+        self.assertEqual(sorted(results), [False, True])
+        self.assertFalse(conn.in_transaction)
+
+    async def test_dm_poll_checks_conversation_membership(self):
+        conn = await app._get_db_conn()
+        await conn.executescript("""
+            ALTER TABLE users ADD COLUMN username TEXT;
+            INSERT INTO users(id, public_id, username) VALUES(2,'b','B'),(3,'c','C');
+            CREATE TABLE dm_conversations(id INTEGER PRIMARY KEY, user_a_id, user_b_id);
+            CREATE TABLE dm_messages(id INTEGER PRIMARY KEY, conversation_id, sender_id,
+                content, created_at, image_key, reply_to_id, read_at);
+            INSERT INTO dm_conversations VALUES(1,2,3);
+            INSERT INTO dm_messages VALUES(1,1,2,'private','2026-01-01 00:00:00',NULL,NULL,NULL);
+        """)
+        request = SimpleNamespace(query_params={"after_id": "0"})
+        with patch.object(app, "_require_member", AsyncMock(return_value=(1, None))), \
+             patch.object(app, "_user_id_by_public_id", AsyncMock(return_value=2)):
+            result = await app.api_dm_poll(request, "b")
+        self.assertEqual(result["messages"], [])
+
+    async def test_password_hash_round_trip(self):
+        hashed = await app.pw_hash("test-password-123")
+        self.assertTrue(await app.pw_check(hashed, "test-password-123"))
+        self.assertFalse(await app.pw_check(hashed, "incorrect"))
 
 
 class PeerTests(unittest.IsolatedAsyncioTestCase):

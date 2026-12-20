@@ -388,7 +388,7 @@ async def _ensure_ban_schema():
 @app.on_event("startup")
 async def _startup_redis():
     global redis_client, _redis_listener_task, _cache_cleanup_task
-    global _http_client, _pv_writer_task, _db_maint_task
+    global _http_client, _pv_writer_task, _db_maint_task, _db_runtime_ready
     # 共有HTTPクライアントは「動いているイベントループ」の中で生成する必要がある。
     # ここで1度だけ作ることで、以降すべてのD1/proxycheck呼び出しが
     # 接続プールとキープアライブを再利用できるようになる。
@@ -463,12 +463,14 @@ async def _startup_redis():
     global _storage_watch_task
     await _verify_object_storage()
     _storage_watch_task = asyncio.create_task(_storage_watch_loop())
+    _db_runtime_ready = True
 
 
 @app.on_event("shutdown")
 async def _shutdown_redis():
     global redis_client, _redis_listener_task, _cache_cleanup_task
-    global _http_client, _pv_writer_task, _db_conn, _storage_watch_task
+    global _http_client, _pv_writer_task, _db_conn, _storage_watch_task, _db_runtime_ready
+    _db_runtime_ready = False
     if _db_maint_task:
         _db_maint_task.cancel()
         try:
@@ -1543,20 +1545,45 @@ _DB_WRITE_RE = re.compile(r"\s*(INSERT|UPDATE|DELETE|REPLACE)\b", re.IGNORECASE)
 
 _db_conn: aiosqlite.Connection | None = None
 _db_init_lock = asyncio.Lock()
+_db_runtime_ready = False
 # aiosqlite の1コネクションは内部的に単一スレッドで直列実行されるが、
 # 「execute→(必要なら)fetch→commit」を1トランザクションとして扱うため、
 # 呼び出し全体をこのロックで直列化し、他コルーチンの書き込みが
 # commit前に割り込まない(=読み取りが未コミットの中間状態を見ない)ようにする。
 class SQLiteWriteLock(load.BoundedLock):
+    async def __aenter__(self):
+        await super().__aenter__()
+        conn = _db_conn
+        try:
+            if conn is not None and _db_runtime_ready:
+                deadline = time.monotonic() + load.DB_TRANSACTION
+                await load.finish_on_cancel(conn.set_progress_handler(
+                    lambda: int(time.monotonic() >= deadline), 1000))
+        except BaseException:
+            try:
+                if conn is not None and _db_runtime_ready:
+                    await load.finish_on_cancel(conn.set_progress_handler(None, 0))
+            finally:
+                await super().__aexit__(None, None, None)
+            raise
+        return self
+
     async def __aexit__(self, exc_type, exc, tb):
         try:
             conn = _db_conn
-            # Queue rollback even if a cancelled aiosqlite operation has not yet
-            # reached the SQLite thread.
-            if conn is not None and (exc_type is not None or conn.in_transaction):
-                await load.finish_on_cancel(conn.rollback())
+            if conn is not None:
+                async def cleanup():
+                    if _db_runtime_ready:
+                        await conn.set_progress_handler(None, 0)
+                    # A cancelled operation may still be queued on the SQLite thread.
+                    if exc_type is not None or conn.in_transaction:
+                        await conn.rollback()
+                await load.finish_on_cancel(cleanup())
         finally:
             await super().__aexit__(exc_type, exc, tb)
+        if isinstance(exc, aiosqlite.OperationalError) and "interrupt" in str(exc).lower():
+            load.metrics["db_transaction_deadline"] += 1
+            raise load.DatabaseBusy() from exc
 
 
 _db_lock = SQLiteWriteLock()
@@ -7957,6 +7984,8 @@ async def api_dm_poll(request: Request, public_id: str):
         ) or []
         return {"success": True, "messages": messages,
                 "retracted_ids": [x['id'] for x in retracted], "retracted_text": RETRACTED_TEXT}
+    except load.DatabaseBusy:
+        raise
     except Exception as e:
         print(f"DMポーリングエラー: {e}")
         return json_resp({"success": False, "error": "取得に失敗しました。"}, 500)

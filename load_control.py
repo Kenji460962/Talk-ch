@@ -20,6 +20,7 @@ def number(name, default, low, high):
 
 DB_WAIT = number("DB_WAIT_SECONDS", 0.75, 0.05, 10.0)
 DB_QUERY = number("DB_QUERY_SECONDS", 1.5, 0.1, 30.0)
+DB_TRANSACTION = number("DB_TRANSACTION_SECONDS", 5.0, 0.5, 60.0)
 DB_WAITERS = number("DB_MAX_WAITERS", 64, 1, 1000)
 metrics = Counter()
 gauges = Counter()
