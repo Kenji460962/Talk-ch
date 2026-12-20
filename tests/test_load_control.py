@@ -83,6 +83,28 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
                     "(VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT x FROM n)")
         self.assertEqual(await app.execute_query("SELECT 1 AS ok"), [{"ok": 1}])
 
+    async def test_chat_list_caps_unread_work(self):
+        conn = await app._get_db_conn()
+        await conn.executescript("""
+            ALTER TABLE users ADD COLUMN username TEXT;
+            INSERT INTO users VALUES(2, 'other', NULL, 'Other');
+            CREATE TABLE dm_conversations(id, user_a_id, user_b_id, last_message_at);
+            CREATE TABLE dm_messages(id, conversation_id, sender_id, content, image_key, read_at);
+            CREATE TABLE group_chats(id, name, icon_path, last_message_at, created_at);
+            CREATE TABLE group_members(group_id, user_id, last_read_id, join_after_id);
+            CREATE TABLE group_messages(id, group_id, sender_id, content, image_key);
+            INSERT INTO dm_conversations VALUES(1, 1, 2, '2026-01-01 00:00:00');
+            INSERT INTO group_chats VALUES(1, 'Group', NULL, '2026-01-01 00:00:00', '2026-01-01');
+            INSERT INTO group_members VALUES(1, 1, 0, 0);
+        """)
+        await conn.executemany("INSERT INTO dm_messages VALUES(?,1,2,'hi',NULL,NULL)",
+                               [(i,) for i in range(1, 151)])
+        await conn.executemany("INSERT INTO group_messages VALUES(?,1,2,'hi',NULL)",
+                               [(i,) for i in range(1, 151)])
+        await conn.commit()
+        items = await app._build_chat_items(1)
+        self.assertEqual([item["unread_count"] for item in items], [100, 100])
+
     async def test_lock_timeout_and_recovery(self):
         lock = load.BoundedLock()
         with patch.object(load, "DB_WAIT", 0.05):
