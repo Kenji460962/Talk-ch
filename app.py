@@ -17,6 +17,7 @@ import re
 import asyncio
 import random
 from collections import deque
+import ws_guard
 from urllib.parse import urlparse, parse_qsl, urlencode, quote
 import httpx
 import boto3
@@ -1003,21 +1004,45 @@ async def _thread_ws_identity(websocket: WebSocket) -> dict:
     return {'id': f"g:{guest_id}", 'guest': True, 'username': '名無しさん', 'guest_id': guest_id, 'token': token}
 
 
+def _ws_session_member(websocket):
+    try:
+        return websocket.session.get('member_id')
+    except Exception:
+        return None
+
+
+async def _ws_apply_msg_limit(ticket, websocket, msg) -> bool:
+    """受信1通をws_guardで判定する。True=処理してよい / False=捨てた(切断が必要な場合は閉じて例外で抜ける)。"""
+    verdict = ticket.on_message(len(msg) if isinstance(msg, (str, bytes)) else 0)
+    if verdict == 'ok':
+        return True
+    if verdict == 'close':
+        raise WebSocketDisconnect(1008)
+    return False
+
+
 @app.websocket('/ws/thread/{thread_id}')
 async def thread_ws(websocket: WebSocket, thread_id: int):
-    # 同時接続数の上限(端末ごと・IPごと・サイト全体)。クライアントは接続に失敗すると間隔を空けて再接続する。
     _ws_ip = _ip_from_ws(websocket)
     _ws_tok = websocket.cookies.get('user_bbs_token')
+    # ① 再接続の頻度制限(ws_guard)。DBを引くBAN確認よりも前に、acceptする前に判定する。
+    _ticket, _wait, _why = ws_guard.admit('thread', _ws_ip, _ws_tok, _ws_session_member(websocket))
+    if _ticket is None:
+        await websocket.close(code=1013)
+        return
+    # 同時接続数の上限(端末ごと・IPごと・サイト全体)は既存のflood_guardが担当。
     if not flood_guard.ws_acquire(_ws_ip, _ws_tok):
+        _ticket.cancel()
         await websocket.close(code=1013)
         return
     try:
-        await _thread_ws_body(websocket, thread_id)
+        await _thread_ws_body(websocket, thread_id, _ticket)
     finally:
         flood_guard.ws_release(_ws_ip, _ws_tok)
+        _ticket.release()
 
 
-async def _thread_ws_body(websocket: WebSocket, thread_id: int):
+async def _thread_ws_body(websocket: WebSocket, thread_id: int, ticket=None):
     if await ws_is_banned(websocket):
         await websocket.close(code=1008)
         return
@@ -1035,6 +1060,9 @@ async def _thread_ws_body(websocket: WebSocket, thread_id: int):
             if msg is None:   # 送信キュー溢れ等でサーバー側から切断した → すぐ抜けて枠を空ける
                 await peer.wait_closed()
                 break
+            # ② 接続後のメッセージ頻度制限(ping連打・巨大メッセージ)。超過分は捨て、悪質なら切断。
+            if ticket is not None and not await _ws_apply_msg_limit(ticket, websocket, msg):
+                continue
             if msg == 'ping':
                 # 送信は接続ごとの送信キュー経由。False = 送信キュー溢れ等で既に切断済み
                 if not manager.send_text_one(websocket, '{"type":"pong"}'):
@@ -1043,7 +1071,8 @@ async def _thread_ws_body(websocket: WebSocket, thread_id: int):
         manager.disconnect(thread_id, websocket)
         await _ws_force_close(websocket)
     except WebSocketDisconnect:
-        pass
+        if ticket is not None and ticket.violated:
+            await _ws_force_close(websocket, 1013)
     except Exception:
         pass
     finally:
@@ -7222,8 +7251,14 @@ async def dm_ws(websocket: WebSocket):
             print(f"/ws/dm 拒否 累計{_n}件 (セッションなし {_dm_ws_reject['nosession']} / BAN {_dm_ws_reject['banned']})")
         await websocket.close(code=1008)
         return
+    # 再接続の頻度制限とIP単位の同時接続上限(ws_guard)。会員はIPの枠で止められず、会員ID単位で数える。
+    _ticket, _wait, _why = ws_guard.admit('dm', _ip_from_ws(websocket), websocket.cookies.get('user_bbs_token'), member_id)
+    if _ticket is None:
+        await websocket.close(code=1013)
+        return
     # 接続数の上限。超えた分は1013(一時的に混雑)で断る。クライアントは間隔を空けて自動再接続する。
     if not _dm_ws_acquire(member_id):
+        _ticket.cancel()
         await websocket.close(code=1013)
         return
     try:
@@ -7234,6 +7269,8 @@ async def dm_ws(websocket: WebSocket):
             if msg is None:   # 送信キュー溢れ等でサーバー側から切断した → すぐ抜けて枠を空ける
                 await peer.wait_closed()
                 break
+            if not await _ws_apply_msg_limit(_ticket, websocket, msg):
+                continue
             if msg == 'ping':
                 # 送信は接続ごとの送信キュー経由。False = 送信キュー溢れ等で既に切断済み
                 if not dm_manager.send_text_one(websocket, '{"type":"pong"}'):
@@ -7242,12 +7279,14 @@ async def dm_ws(websocket: WebSocket):
         dm_manager.disconnect(member_id, websocket)
         await _ws_force_close(websocket)
     except WebSocketDisconnect:
-        pass
+        if _ticket.violated:
+            await _ws_force_close(websocket, 1013)
     except Exception:
         pass
     finally:
         dm_manager.disconnect(member_id, websocket)   # 二重に呼んでも安全(未登録なら何もしない)
         _dm_ws_release(member_id)
+        _ticket.release()
 
 
 # ---------------------------------------------------------------------
