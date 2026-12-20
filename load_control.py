@@ -4,7 +4,6 @@ import logging
 import os
 import time
 from collections import Counter
-from contextlib import asynccontextmanager
 
 import psutil
 
@@ -77,6 +76,24 @@ async def borrow_reader(pool):
         metrics["db_wait_us"] += int((time.monotonic() - started) * 1e6)
 
 
+async def finish_on_cancel(awaitable):
+    """Wait for submitted work before propagating cancellation to its owner."""
+    task = asyncio.create_task(awaitable)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
 async def run_sql(conn, operation):
     """Keep a connection owned until its SQLite thread has finished, even on cancellation."""
     async def run():
@@ -94,13 +111,7 @@ async def run_sql(conn, operation):
                 metrics["db_slow"] += 1
             if time.monotonic() >= deadline:
                 metrics["db_deadline"] += 1
-    task = asyncio.create_task(run())
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        # aiosqlite cannot cancel an already submitted operation.
-        await task
-        raise
+    return await finish_on_cancel(run())
 
 
 class Bucket:

@@ -1,6 +1,7 @@
 import asyncio
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -129,8 +130,112 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(finished.is_set())
         self.assertEqual(await app.execute_query("SELECT 1 AS ok"), [{"ok": 1}])
 
+    async def test_cancelled_direct_transaction_rolls_back(self):
+        conn = await app._get_db_conn()
+        await conn.execute("CREATE TABLE tx_test(value INTEGER)")
+        await conn.commit()
+        started, resume = threading.Event(), threading.Event()
+        def slow():
+            started.set()
+            resume.wait(2)
+            return 1
+        await conn.create_function("slow_test", 0, slow)
+        async def transaction():
+            async with app._db_lock:
+                await conn.execute("INSERT INTO tx_test VALUES (1)")
+                await conn.execute("INSERT INTO tx_test VALUES (slow_test())")
+                await conn.commit()
+        task = asyncio.create_task(transaction())
+        self.assertTrue(await asyncio.to_thread(started.wait, 2))
+        task.cancel()
+        asyncio.get_running_loop().call_later(0.05, resume.set)
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(conn.in_transaction)
+        async with app._db_lock:
+            await conn.execute("INSERT INTO tx_test VALUES (2)")
+            await conn.commit()
+        self.assertEqual(await app.execute_query("SELECT value FROM tx_test"), [{"value": 2}])
+
+    async def test_uncommitted_transaction_is_rolled_back_on_exit(self):
+        conn = await app._get_db_conn()
+        await conn.execute("CREATE TABLE tx_test(value INTEGER)")
+        await conn.commit()
+        async with app._db_lock:
+            await conn.execute("INSERT INTO tx_test VALUES (1)")
+        self.assertFalse(conn.in_transaction)
+        self.assertEqual(await app.execute_query("SELECT value FROM tx_test"), [])
+
 
 class PeerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_thread_websocket_reconnect_releases_resources(self):
+        scope = {"type": "websocket", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                 "scheme": "ws", "path": "/ws/thread/123", "raw_path": b"/ws/thread/123",
+                 "query_string": b"", "headers": [], "client": ("192.0.2.6", 1234),
+                 "server": ("test", 80), "subprotocols": []}
+        who = {"id": "g:test", "guest": True, "guest_id": "test", "username": "guest"}
+        before = app.flood_guard._ws_total
+        with patch.object(app, "_ip_from_ws", return_value="192.0.2.6"), \
+             patch.object(app, "ws_is_banned", AsyncMock(return_value=False)), \
+             patch.object(app, "_thread_ws_identity", AsyncMock(return_value=who)):
+            for _ in range(2):
+                incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+                await incoming.put({"type": "websocket.connect"})
+                task = asyncio.create_task(app.app(dict(scope), incoming.get, outgoing.put))
+                accepted = await asyncio.wait_for(outgoing.get(), 2)
+                self.assertEqual(accepted["type"], "websocket.accept")
+                await incoming.put({"type": "websocket.receive", "text": "ping"})
+                while True:
+                    message = await asyncio.wait_for(outgoing.get(), 2)
+                    if message.get("text") == '{"type":"pong"}':
+                        break
+                await incoming.put({"type": "websocket.disconnect", "code": 1000})
+                await asyncio.wait_for(task, 2)
+                self.assertNotIn(123, app.manager.active_connections)
+                self.assertEqual(app.flood_guard._ws_total, before)
+                self.assertEqual(load.gauges["ws_admitted"], 0)
+                self.assertEqual(load.gauges["ws_connections"], 0)
+
+    async def test_game_broadcast_final_releases_peer(self):
+        class Socket:
+            def __init__(self):
+                self.sent = []
+            async def accept(self):
+                pass
+            async def send_text(self, text):
+                self.sent.append(text)
+            async def close(self, code=1000):
+                pass
+        manager = app.game_service.game_chat_manager
+        ws = Socket()
+        peer = await manager.connect("test:123", ws, {"role": "spectator", "uid": "x"})
+        await manager.broadcast_local("test:123", {"type": "msg"})
+        await manager.broadcast_local("test:123", {"type": "closed"})
+        await asyncio.wait_for(peer.dead.wait(), 1)
+        await peer.wait_closed()
+        self.assertEqual([__import__("json").loads(x)["type"] for x in ws.sent], ["msg", "closed"])
+        self.assertNotIn("test:123", manager.rooms)
+        self.assertEqual(load.gauges["ws_connections"], 0)
+
+    async def test_dm_cancel_during_ban_check_releases_ticket(self):
+        entered = asyncio.Event()
+        class Socket:
+            session = {"member_id": 87654321}
+            cookies = {}
+        async def ban_check(ws):
+            entered.set()
+            await asyncio.sleep(10)
+        before = dict(app.ws_guard._dm_ip)
+        with patch.object(app, "_ip_from_ws", return_value="192.0.2.5"), \
+             patch.object(app, "ws_is_banned", ban_check):
+            task = asyncio.create_task(app.dm_ws(Socket()))
+            await entered.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(app.ws_guard._dm_ip, before)
+        self.assertNotIn(87654321, app._dm_ws_count["by_member"])
+
     async def test_slow_peer_is_disconnected(self):
         class Socket:
             async def send_text(self, text):

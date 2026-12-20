@@ -1547,7 +1547,19 @@ _db_init_lock = asyncio.Lock()
 # 「execute→(必要なら)fetch→commit」を1トランザクションとして扱うため、
 # 呼び出し全体をこのロックで直列化し、他コルーチンの書き込みが
 # commit前に割り込まない(=読み取りが未コミットの中間状態を見ない)ようにする。
-_db_lock = load.BoundedLock()
+class SQLiteWriteLock(load.BoundedLock):
+    async def __aexit__(self, exc_type, exc, tb):
+        try:
+            conn = _db_conn
+            # Queue rollback even if a cancelled aiosqlite operation has not yet
+            # reached the SQLite thread.
+            if conn is not None and (exc_type is not None or conn.in_transaction):
+                await load.finish_on_cancel(conn.rollback())
+        finally:
+            await super().__aexit__(exc_type, exc, tb)
+
+
+_db_lock = SQLiteWriteLock()
 
 
 async def _get_db_conn() -> aiosqlite.Connection:
@@ -7310,57 +7322,47 @@ def _dm_ws_release(member_id) -> None:
 
 @app.websocket('/ws/dm')
 async def dm_ws(websocket: WebSocket):
-    # SessionMiddlewareはWebSocketにも適用されるため、セッションから本人確認できる。
     member_id = websocket.session.get('member_id')
-    reject_reason = None
     if not member_id:
-        reject_reason = 'nosession'
-    elif await ws_is_banned(websocket):
-        reject_reason = 'banned'
-    if reject_reason:
-        # 拒否の内訳を記録する(uvicornのINFOログを止めても、原因の割合が分かるように)
-        _dm_ws_reject[reject_reason] += 1
-        _n = _dm_ws_reject['nosession'] + _dm_ws_reject['banned']
-        if _n == 1 or _n % 50 == 0:
-            print(f"/ws/dm 拒否 累計{_n}件 (セッションなし {_dm_ws_reject['nosession']} / BAN {_dm_ws_reject['banned']})")
         await websocket.close(code=1008)
         return
-    # 再接続の頻度制限とIP単位の同時接続上限(ws_guard)。会員はIPの枠で止められず、会員ID単位で数える。
-    _ticket, _wait, _why = ws_guard.admit('dm', _ip_from_ws(websocket), websocket.cookies.get('user_bbs_token'), member_id)
-    if _ticket is None:
+    ticket, _, _ = ws_guard.admit('dm', _ip_from_ws(websocket),
+                                  websocket.cookies.get('user_bbs_token'), member_id)
+    if ticket is None:
         await websocket.close(code=1013)
         return
-    # 接続数の上限。超えた分は1013(一時的に混雑)で断る。クライアントは間隔を空けて自動再接続する。
-    if not _dm_ws_acquire(member_id):
-        _ticket.cancel()
-        await websocket.close(code=1013)
-        return
+    acquired = False
     try:
+        if await ws_is_banned(websocket):
+            await websocket.close(code=1008)
+            return
+        if not _dm_ws_acquire(member_id):
+            await websocket.close(code=1013)
+            return
+        acquired = True
         peer = await dm_manager.connect(member_id, websocket)
         while True:
-            # 無通信が続く接続は切る(スリープ等で切断に気づけないまま溜まる接続を防ぐ)
             msg = await _ws_receive_or_dead(websocket, peer, DM_WS_IDLE_TIMEOUT)
-            if msg is None:   # 送信キュー溢れ等でサーバー側から切断した → すぐ抜けて枠を空ける
+            if msg is None:
                 await peer.wait_closed()
                 break
-            if not await _ws_apply_msg_limit(_ticket, websocket, msg):
+            if not await _ws_apply_msg_limit(ticket, websocket, msg):
                 continue
-            if msg == 'ping':
-                # 送信は接続ごとの送信キュー経由。False = 送信キュー溢れ等で既に切断済み
-                if not dm_manager.send_text_one(websocket, '{"type":"pong"}'):
-                    break
+            if msg == 'ping' and not dm_manager.send_text_one(websocket, '{"type":"pong"}'):
+                break
     except asyncio.TimeoutError:
         dm_manager.disconnect(member_id, websocket)
         await _ws_force_close(websocket)
     except WebSocketDisconnect:
-        if _ticket.violated:
+        if ticket.violated:
             await _ws_force_close(websocket, 1013)
-    except Exception:
-        pass
     finally:
-        dm_manager.disconnect(member_id, websocket)   # 二重に呼んでも安全(未登録なら何もしない)
-        _dm_ws_release(member_id)
-        _ticket.release()
+        dm_manager.disconnect(member_id, websocket)
+        if acquired:
+            _dm_ws_release(member_id)
+            ticket.release()
+        else:
+            ticket.cancel()
 
 
 # ---------------------------------------------------------------------

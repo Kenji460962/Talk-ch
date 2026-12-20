@@ -1117,6 +1117,7 @@
 
     {% include '_mascot_helper.html' %}
 
+    <script src="/static/reply_sync.js?v=1"></script>
     <script>
     // ページ全体(このscriptタグ内のどこからでも)使えるよう、トップレベルで宣言する
     const currentMemberUsername = {% if current_member %}"{{ current_member.username }}"{% else %}null{% endif %};
@@ -1241,7 +1242,25 @@
         let currentMode = 'realtime'; // 初期状態: リアルタイム
         let unreadCount = 0; // 未読件数
         let lastCheckedReplyId = 0; // 新着確認済みの最新ID
-        let realtimeFetchBusy = false;
+        let replyMutationVersion = 0;
+        const replyMutations = new Map();
+
+        function rememberReplyMutation(id, type, author, text) {
+            replyMutationVersion++;
+            replyMutations.delete(String(id));
+            replyMutations.set(String(id), { type, author, text });
+            if (replyMutations.size > 1000) replyMutations.delete(replyMutations.keys().next().value);
+        }
+
+        function applyRememberedMutation(id) {
+            const mutation = replyMutations.get(String(id));
+            if (!mutation) return;
+            if (mutation.type === 'deleted' && window.applyReplyDeletion) {
+                window.applyReplyDeletion(id, mutation.author, mutation.text);
+            } else if (window.applyReplyRetraction) {
+                window.applyReplyRetraction(id, mutation.text);
+            }
+        }
 
         const btnView = document.getElementById('mode-btn-view');
         const btnRealtime = document.getElementById('mode-btn-realtime');
@@ -1380,6 +1399,7 @@
             if (document.querySelector(`[data-reply-id="${reply.id}"]`)) return;
 
             appendReply(reply);
+            applyRememberedMutation(reply.id);
 
             if (currentMode === 'realtime') {
                 // リアルタイムモードでは新着を滑らかに最下部へ表示
@@ -1397,35 +1417,32 @@
 
         // ウェブソケット接続の瞬間（再接続時含む）に、繋がっていなかった間の新着を
         // HTTP経由で一度だけ取りこぼしなく補完する
-        let catchUpCursor = null;
-        let catchUpTimer = null;
-        async function catchUpReplies() {
-            if (realtimeFetchBusy) return;
-            realtimeFetchBusy = true;
-            if (catchUpCursor === null) catchUpCursor = getDomMaxReplyId();
-            try {
-                for (let page = 0; page < 5; page++) {
-                    const res = await fetch(`/thread/${threadId}/get_new_replies?after_id=${catchUpCursor}`);
-                    if (!res.ok) break;
-                    const data = await res.json();
-                    const replies = Array.isArray(data.replies) ? data.replies : [];
-                    replies.forEach(handleNewReply);
-                    if (!data.next_after_id || data.next_after_id <= catchUpCursor) {
-                        catchUpCursor = null;
-                        return;
+        let maxRenderedReplyId = getDomMaxReplyId();
+        const replySync = createReplySync({
+            initialCursor: maxRenderedReplyId,
+            apply: handleNewReply,
+            fetchPage: async (cursor) => {
+                const version = replyMutationVersion;
+                const controller = new AbortController();
+                const timeout = setTimeout(() => controller.abort(), 10000);
+                try {
+                    const res = await fetch(`/thread/${threadId}/get_new_replies?after_id=${cursor}`,
+                        { signal: controller.signal, cache: 'no-store' });
+                    if (!res.ok) {
+                        const error = new Error(`HTTP ${res.status}`);
+                        error.permanent = res.status >= 400 && res.status < 500 &&
+                            res.status !== 408 && res.status !== 429;
+                        throw error;
                     }
-                    catchUpCursor = data.next_after_id;
-                }
-            } catch (e) {
-                console.error('新着レス補完取得エラー:', e);
-            } finally {
-                realtimeFetchBusy = false;
-                if (catchUpCursor !== null) {
-                    clearTimeout(catchUpTimer);
-                    catchUpTimer = setTimeout(catchUpReplies, 1500 + Math.random() * 1000);
+                    const data = await res.json();
+                    if (version !== replyMutationVersion) throw new Error('Replies changed during fetch');
+                    return data;
+                } finally {
+                    clearTimeout(timeout);
                 }
             }
-        }
+        });
+        function catchUpReplies() { return replySync.request(); }
 
         let wsHeartbeat = null;
 
@@ -1453,10 +1470,12 @@
                     } else if (data.type === 'hello') {
                         if (window.onWsHello) window.onWsHello(data);
                     } else if (data.type === 'reply_retracted') {
-                        if (window.applyReplyRetraction) window.applyReplyRetraction(data.reply_id, data.text);
+                        rememberReplyMutation(data.reply_id, 'retracted', null, data.text);
+                        applyRememberedMutation(data.reply_id);
                     } else if (data.type === 'reply_deleted') {
                         // 管理者がレスを削除/BANした: リロードなしで「あぼーん」表示に差し替える
-                        if (window.applyReplyDeletion) window.applyReplyDeletion(data.reply_id, data.author, data.text);
+                        rememberReplyMutation(data.reply_id, 'deleted', data.author, data.text);
+                        applyRememberedMutation(data.reply_id);
                     } else if (data.type === 'thread_reset') {
                         // スレが削除された / スレ主BANでレスが全て入れ替わった: 最新の状態を読み込み直す
                         location.reload();
@@ -1478,6 +1497,7 @@
         }
 
         window.addEventListener('beforeunload', () => {
+            replySync.stop();
             if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
             if (ws) ws.close();
         });
@@ -1587,7 +1607,16 @@
                 replyDiv.querySelectorAll('.more-btn').forEach(n => n.remove());
                 return replyDiv;
             }
-            container.appendChild(replyDiv);
+            const id = Number(reply.id);
+            if (id < maxRenderedReplyId) {
+                const following = Array.from(container.querySelectorAll('.post-item[data-reply-id]'))
+                    .find(el => Number(el.getAttribute('data-reply-id')) > id);
+                if (following) container.insertBefore(replyDiv, following);
+                else container.appendChild(replyDiv);
+            } else {
+                container.appendChild(replyDiv);
+            }
+            maxRenderedReplyId = Math.max(maxRenderedReplyId, id);
         }
         // 未読み込みレスの引用プレビューから使う
         window.__renderDetachedReply = function (reply) { return appendReply(reply, { detached: true }); };
