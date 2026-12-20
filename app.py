@@ -653,6 +653,142 @@ async def _delete_r2_key(key):
         print(f"R2画像の削除エラー(key={key}): {e}")
 
 
+# =========================
+# WebSocket 送信キュー(接続ごとに分離)
+# =========================
+# 旧実装は「for ws in 全接続: await ws.send_json()」と順番に送っていたため、
+# 回線の遅い接続が1本あるだけで、同じスレの全員への配信(とRedis受信ループ)が止まっていた。
+# 今は接続ごとに「上限つきの送信キュー + 専用の送信タスク」を持たせる。
+#   ・配信側はキューに積むだけ(await しない)なので、遅い接続に引きずられない
+#   ・キューが上限を超えた接続(読み取りが追いつかない接続)は 1013 で切る
+#   ・1通の送信に WS_SEND_TIMEOUT 秒以上かかる接続も切る
+#   ・切断時は送信タスクをキャンセルし、キューを空にして参照を手放す
+WS_SEND_QUEUE_MAX = 64      # 1接続あたりの未送信メッセージの上限
+WS_SEND_TIMEOUT = 10.0      # 1通の送信にかけてよい秒数
+WS_CLOSE_TIMEOUT = 3.0      # close() を待つ秒数(相手が応答しなくても固まらない)
+WS_CLOSE_OVERFLOW = 1013    # 「混雑のため切断」。クライアントは間隔を空けて再接続する
+
+_ws_close_tasks: set = set()   # 切断用タスクが実行中にGCされないよう参照を保持する
+
+
+async def _ws_force_close(ws: WebSocket, code: int = 1000):
+    """close() を時間制限つきで呼ぶ。失敗しても握りつぶす(すでに切れている場合など)。"""
+    try:
+        await asyncio.wait_for(ws.close(code=code), timeout=WS_CLOSE_TIMEOUT)
+    except Exception:
+        pass
+
+
+def _ws_dumps(payload) -> str:
+    # starlette の send_json と同じ形式(クライアント側の解釈は変わらない)
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+
+
+class _WSPeer:
+    """1本のWebSocket接続に対する送信キューと送信タスク。送信はこのタスクだけが行う。"""
+    __slots__ = ('ws', '_q', '_wake', '_task', 'closed', '_on_dead', 'dead', 'close_task')
+
+    def __init__(self, ws: WebSocket, on_dead):
+        self.ws = ws
+        self._q: deque = deque()
+        self._wake = asyncio.Event()
+        self._task = None
+        self.closed = False
+        self.dead = asyncio.Event()   # 解放されたら set される(受信ループがこれを見て抜ける)
+        self.close_task = None
+        self._on_dead = on_dead   # 接続を管理表から外すコールバック(ConnectionManager.disconnect など)
+
+    def start(self):
+        self._task = asyncio.get_running_loop().create_task(self._run())
+
+    def enqueue(self, text: str) -> bool:
+        """キューに積む(待たない)。上限超過なら、この接続を切って False を返す。"""
+        if self.closed:
+            return False
+        if len(self._q) >= WS_SEND_QUEUE_MAX:
+            self.kill(WS_CLOSE_OVERFLOW)
+            return False
+        self._q.append(text)
+        self._wake.set()
+        return True
+
+    async def _run(self):
+        try:
+            while not self.closed:
+                if not self._q:
+                    self._wake.clear()
+                    await self._wake.wait()
+                    continue
+                text = self._q.popleft()
+                await asyncio.wait_for(self.ws.send_text(text), timeout=WS_SEND_TIMEOUT)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # 送信エラー・送信タイムアウト = 死んだ/詰まった接続
+            self.kill(WS_CLOSE_OVERFLOW)
+
+    def release(self):
+        """キューと送信タスクを解放する(何度呼んでも安全)。"""
+        self.closed = True
+        self.dead.set()
+        self._q.clear()
+        self._on_dead = None
+        task, self._task = self._task, None
+        if task is not None:
+            try:
+                current = asyncio.current_task()
+            except RuntimeError:
+                current = None
+            if task is not current:   # 送信タスク自身から呼ばれたときは、そのまま終わらせる
+                task.cancel()
+
+    def kill(self, code: int = WS_CLOSE_OVERFLOW):
+        """管理表から外し、リソースを解放して、ソケットを閉じる。"""
+        if self.closed:
+            return
+        on_dead = self._on_dead
+        self.release()
+        if on_dead is not None:
+            try:
+                on_dead(self)
+            except Exception as e:
+                print(f"WebSocket切断処理エラー: {e}")
+        try:
+            t = asyncio.get_running_loop().create_task(_ws_force_close(self.ws, code))
+        except RuntimeError:
+            return
+        self.close_task = t
+        _ws_close_tasks.add(t)
+        t.add_done_callback(_ws_close_tasks.discard)
+
+    async def wait_closed(self):
+        """サーバー側から切断した場合に、close フレームの送信(最大 WS_CLOSE_TIMEOUT 秒)を待つ。"""
+        t = self.close_task
+        if t is not None:
+            await asyncio.wait({t}, timeout=WS_CLOSE_TIMEOUT + 1.0)
+
+
+async def _ws_receive_or_dead(websocket: WebSocket, peer: "_WSPeer", timeout: float):
+    """receive_text() を待つ。ただし送信側の都合で切断された(キュー溢れ・送信失敗)ら None を返す。
+    これがないと、読み取りの止まった相手のハンドラが、アイドルタイムアウトまで残り続ける。
+    タイムアウトは asyncio.TimeoutError、相手からの切断は WebSocketDisconnect(従来どおり)。"""
+    recv = asyncio.ensure_future(websocket.receive_text())
+    gone = asyncio.ensure_future(peer.dead.wait())
+    try:
+        done, _ = await asyncio.wait({recv, gone}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        if recv in done:
+            return recv.result()
+        if gone in done:
+            return None
+        raise asyncio.TimeoutError()
+    finally:
+        for f in (recv, gone):
+            if not f.done():
+                f.cancel()
+        if recv.done() and not recv.cancelled():
+            recv.exception()   # 取り出し済みにして "never retrieved" 警告を防ぐ
+
+
 class ConnectionManager:
     def __init__(self):
         self.active_connections: dict[int, list[WebSocket]] = {}
@@ -661,14 +797,24 @@ class ConnectionManager:
         # ※ 接続はこのプロセスのメモリ上にあるため、複数worker構成だとworkerごとの人数になる
         #   (現在は単一worker運用なので問題なし)。
         self.presence: dict[int, dict[WebSocket, Optional[dict]]] = {}
+        self._peers: dict[WebSocket, _WSPeer] = {}     # 接続ごとの送信キュー
+        self._presence_pending: set[int] = set()       # 在室通知の送信待ち(連続した出入りは1回にまとめる)
 
     async def connect(self, thread_id: int, websocket: WebSocket, member: Optional[dict] = None):  # member=在室情報(会員/ゲスト)
         await websocket.accept()
+        peer = _WSPeer(websocket, lambda _p, t=thread_id, w=websocket: self.disconnect(t, w))
+        self._peers[websocket] = peer
         self.active_connections.setdefault(thread_id, []).append(websocket)
         self.presence.setdefault(thread_id, {})[websocket] = member
-        await self.broadcast_presence(thread_id)
+        peer.start()
+        self._send_presence_now(thread_id)
+        return peer
 
     def disconnect(self, thread_id: int, websocket: WebSocket):
+        """切断の後始末。二重に呼んでも安全(未登録なら何もしない)。"""
+        peer = self._peers.pop(websocket, None)
+        if peer is not None:
+            peer.release()
         conns = self.active_connections.get(thread_id)
         if conns and websocket in conns:
             conns.remove(websocket)
@@ -681,10 +827,7 @@ class ConnectionManager:
                 del self.presence[thread_id]
             else:
                 # 退室を残りの人にも即時反映する
-                try:
-                    asyncio.get_running_loop().create_task(self.broadcast_presence(thread_id))
-                except RuntimeError:
-                    pass
+                self._schedule_presence(thread_id)
 
     def presence_snapshot(self, thread_id: int) -> dict:
         """人数と在室メンバー一覧。同じ会員が複数タブで開いていても1人として数え、
@@ -714,47 +857,70 @@ class ConnectionManager:
             ],
         }
 
-    async def broadcast_presence(self, thread_id: int):
-        conns = list(self.active_connections.get(thread_id, []))
-        if not conns:
+    def _fanout(self, thread_id: int, text: str):
+        """このスレの全接続の送信キューに積む。await しないので、遅い接続に引きずられない。
+        溢れた接続は enqueue() の中で切断される(コピーを回すので反復中の変更は安全)。"""
+        for ws in list(self.active_connections.get(thread_id, [])):
+            peer = self._peers.get(ws)
+            if peer is not None:
+                peer.enqueue(text)
+
+    def _send_presence_now(self, thread_id: int):
+        if not self.active_connections.get(thread_id):
             return
-        payload = self.presence_snapshot(thread_id)
-        dead = []
-        for ws in conns:
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(thread_id, ws)
+        self._fanout(thread_id, _ws_dumps(self.presence_snapshot(thread_id)))
+
+    def _schedule_presence(self, thread_id: int):
+        """切断のたびに全員へ送ると、切断の連鎖で送信が雪だるま式に増えるので、1ターンにまとめる。"""
+        if thread_id in self._presence_pending:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._presence_pending.add(thread_id)
+        loop.call_soon(self._flush_presence, thread_id)
+
+    def _flush_presence(self, thread_id: int):
+        self._presence_pending.discard(thread_id)
+        self._send_presence_now(thread_id)
+
+    def send_text_one(self, websocket: WebSocket, text: str) -> bool:
+        """1接続にだけ送る(hello/pongなど)。送信は必ずその接続の送信キュー経由にする。"""
+        peer = self._peers.get(websocket)
+        return peer.enqueue(text) if peer is not None else False
+
+    def send_one(self, websocket: WebSocket, payload: dict) -> bool:
+        return self.send_text_one(websocket, _ws_dumps(payload))
+
+    async def broadcast_presence(self, thread_id: int):
+        self._send_presence_now(thread_id)
 
     async def broadcast_local(self, thread_id: int, reply: dict):
         """同一プロセス内でこのthread_idに接続しているWebSocketにのみ配信する。
         複数worker構成では、各プロセスがRedis経由でこれを呼び合うことで
         プロセスをまたいだ配信を実現する（下のbroadcast()を参照）。"""
-        conns = list(self.active_connections.get(thread_id, []))
-        if not conns:
+        if not self.active_connections.get(thread_id):
             return
-        dead = []
-        for ws in conns:
-            try:
-                await ws.send_json({"type": "new_reply", "reply": reply})
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(thread_id, ws)
+        try:
+            text = _ws_dumps({"type": "new_reply", "reply": reply})
+        except Exception as e:
+            print(f"WebSocket配信のJSON化エラー(new_reply): {e}")
+            return
+        self._fanout(thread_id, text)
+        await asyncio.sleep(0)   # 送信タスクに順番を回す(連続配信でも、追従できている接続まで溢れさせない)
 
     async def broadcast_event(self, thread_id: int, payload: dict):
         """このプロセス内でそのスレを見ている全員に、任意のイベント(送信取り消しなど)を配信する。"""
-        conns = list(self.active_connections.get(thread_id, []))
-        dead = []
-        for ws in conns:
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(thread_id, ws)
+        if not self.active_connections.get(thread_id):
+            return
+        try:
+            text = _ws_dumps(payload)
+        except Exception as e:
+            print(f"WebSocket配信のJSON化エラー(event): {e}")
+            return
+        self._fanout(thread_id, text)
+        await asyncio.sleep(0)   # 同上
 
     async def broadcast(self, thread_id: int, reply: dict):
         """全worker配下の接続に配信する。Redisが使えるときはpublishして
@@ -856,30 +1022,32 @@ async def _thread_ws_body(websocket: WebSocket, thread_id: int):
         await websocket.close(code=1008)
         return
     who = await _thread_ws_identity(websocket)
-    await manager.connect(thread_id, websocket, who)
+    peer = await manager.connect(thread_id, websocket, who)
     try:
         # 「サーバーはあなたをこう認識している」を本人にだけ知らせる(ログイン状態の食い違いの検出用)
-        await websocket.send_json({"type": "hello", "member": not who['guest']})
-    except Exception:
-        pass
-    try:
+        manager.send_one(websocket, {"type": "hello", "member": not who['guest']})
         while True:
             # クライアントは接続維持の確認用に定期的に 'ping' を送ってくる。
             # pongを返さないと、クライアント側が「死んだ接続」とみなして張り直す。
             # 一定時間まったく届かない接続(電波が切れたスマホ等)は、人数が実態より多く
             # 残らないよう切断扱いにする。
-            msg = await asyncio.wait_for(websocket.receive_text(), timeout=THREAD_WS_IDLE_TIMEOUT)
+            msg = await _ws_receive_or_dead(websocket, peer, THREAD_WS_IDLE_TIMEOUT)
+            if msg is None:   # 送信キュー溢れ等でサーバー側から切断した → すぐ抜けて枠を空ける
+                await peer.wait_closed()
+                break
             if msg == 'ping':
-                await websocket.send_text('{"type":"pong"}')
+                # 送信は接続ごとの送信キュー経由。False = 送信キュー溢れ等で既に切断済み
+                if not manager.send_text_one(websocket, '{"type":"pong"}'):
+                    break
     except asyncio.TimeoutError:
         manager.disconnect(thread_id, websocket)
-        try:
-            await websocket.close()
-        except Exception:
-            pass
+        await _ws_force_close(websocket)
     except WebSocketDisconnect:
-        manager.disconnect(thread_id, websocket)
+        pass
     except Exception:
+        pass
+    finally:
+        # 正常切断・例外・サーバー停止によるキャンセルのどれでも、必ずキューとタスクを解放する
         manager.disconnect(thread_id, websocket)
 
 
@@ -6946,29 +7114,47 @@ async def _get_or_create_conversation(user_a: int, user_b: int) -> int:
 class DMConnectionManager:
     def __init__(self):
         self.connections: dict[int, list[WebSocket]] = {}
+        self._peers: dict[WebSocket, _WSPeer] = {}     # 接続ごとの送信キュー(ConnectionManagerと同じ仕組み)
 
     async def connect(self, user_id: int, websocket: WebSocket):
         await websocket.accept()
+        peer = _WSPeer(websocket, lambda _p, u=user_id, w=websocket: self.disconnect(u, w))
+        self._peers[websocket] = peer
         self.connections.setdefault(user_id, []).append(websocket)
+        peer.start()
+        return peer
 
     def disconnect(self, user_id: int, websocket: WebSocket):
+        """二重に呼んでも安全(未登録なら何もしない)。"""
+        peer = self._peers.pop(websocket, None)
+        if peer is not None:
+            peer.release()
         conns = self.connections.get(user_id)
         if conns and websocket in conns:
             conns.remove(websocket)
             if not conns:
                 del self.connections[user_id]
 
+    def send_text_one(self, websocket: WebSocket, text: str) -> bool:
+        """1接続にだけ送る(pongなど)。送信は必ずその接続の送信キュー経由にする。"""
+        peer = self._peers.get(websocket)
+        return peer.enqueue(text) if peer is not None else False
+
     async def send_to_user_local(self, user_id: int, payload: dict):
-        """同一プロセス内でこのuser_idに接続しているWebSocketにのみ配信する。"""
-        conns = list(self.connections.get(user_id, []))
-        dead = []
-        for ws in conns:
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(user_id, ws)
+        """同一プロセス内でこのuser_idに接続しているWebSocketにのみ配信する。
+        各接続の送信キューに積むだけなので、遅い接続があっても他の接続や呼び出し元は待たされない。"""
+        if not self.connections.get(user_id):
+            return
+        try:
+            text = _ws_dumps(payload)
+        except Exception as e:
+            print(f"WebSocket配信のJSON化エラー(DM): {e}")
+            return
+        for ws in list(self.connections.get(user_id, [])):
+            peer = self._peers.get(ws)
+            if peer is not None:
+                peer.enqueue(text)
+        await asyncio.sleep(0)   # 送信タスクに順番を回す
 
     async def send_to_user(self, user_id: int, payload: dict):
         """全worker配下の接続に配信する。ConnectionManager.broadcast()と同じ方針。"""
@@ -7041,17 +7227,20 @@ async def dm_ws(websocket: WebSocket):
         await websocket.close(code=1013)
         return
     try:
-        await dm_manager.connect(member_id, websocket)
+        peer = await dm_manager.connect(member_id, websocket)
         while True:
             # 無通信が続く接続は切る(スリープ等で切断に気づけないまま溜まる接続を防ぐ)
-            msg = await asyncio.wait_for(websocket.receive_text(), timeout=DM_WS_IDLE_TIMEOUT)
+            msg = await _ws_receive_or_dead(websocket, peer, DM_WS_IDLE_TIMEOUT)
+            if msg is None:   # 送信キュー溢れ等でサーバー側から切断した → すぐ抜けて枠を空ける
+                await peer.wait_closed()
+                break
             if msg == 'ping':
-                await websocket.send_text('{"type":"pong"}')
+                # 送信は接続ごとの送信キュー経由。False = 送信キュー溢れ等で既に切断済み
+                if not dm_manager.send_text_one(websocket, '{"type":"pong"}'):
+                    break
     except asyncio.TimeoutError:
-        try:
-            await websocket.close()
-        except Exception:
-            pass
+        dm_manager.disconnect(member_id, websocket)
+        await _ws_force_close(websocket)
     except WebSocketDisconnect:
         pass
     except Exception:
