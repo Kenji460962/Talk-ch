@@ -823,7 +823,7 @@ async def api_games_live(request: Request):
             )
         except Exception as e:
             print(f"観戦一覧取得エラー({game}): {e}")
-            return []
+            raise
         out = []
         for r in rows or []:
             code = r['room_code']
