@@ -357,7 +357,7 @@
 
         .post-content { margin: 6px 0; word-break: break-all; white-space: pre-wrap; color: var(--text-main); line-height: 1.5;
             /* 「！！！！」「。。。。」などの禁則文字が連続しても、はみ出す前に強制的に折り返す */
-            overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
+            overflow-wrap: anywhere; line-break: anywhere; min-width: 0; max-width: 100%; }
         .post-image { max-width: 280px; max-height: 280px; display: block; margin-top: 8px; border-radius: 6px; border: 1px solid var(--border-color); }
         
         /* 役職ごとの色設定 */
@@ -3081,6 +3081,50 @@ window.MY_PUBLIC_ID = {{ ((current_member.public_id if current_member else '') o
         if (typeof form.requestSubmit === 'function') form.requestSubmit();
         else form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
     });
+})();
+</script>
+
+<script>
+// 「………」「！！！！！」など記号が長く続いても折り返せるように、4文字ごとに <wbr>(折り返し可能位置)を入れる。
+// 表示だけの変更で、本文のテキスト自体(コピー・引用)は変わらない。
+(function () {
+    var RUN = /[!-\/:-@\[-`{-~！-／：-＠［-｀｛-～。、．，…‥・〜～ー―─━ｰ]{5,}/g;
+    function breakRuns(root) {
+        var bodies = root.querySelectorAll ? root.querySelectorAll('.post-content') : [];
+        if (root.classList && root.classList.contains('post-content')) bodies = [root];
+        Array.prototype.forEach.call(bodies, function (body) {
+            var walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+            var targets = [], n;
+            while ((n = walker.nextNode())) { if (RUN.test(n.nodeValue)) targets.push(n); RUN.lastIndex = 0; }
+            targets.forEach(function (node) {
+                var text = node.nodeValue, frag = document.createDocumentFragment(), last = 0, m;
+                RUN.lastIndex = 0;
+                while ((m = RUN.exec(text))) {
+                    if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+                    var chars = Array.from(m[0]);
+                    for (var i = 0; i < chars.length; i += 4) {
+                        frag.appendChild(document.createTextNode(chars.slice(i, i + 4).join('')));
+                        if (i + 4 < chars.length) frag.appendChild(document.createElement('wbr'));
+                    }
+                    last = m.index + m[0].length;
+                }
+                if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+                node.parentNode.replaceChild(frag, node);
+            });
+        });
+    }
+    function init() {
+        breakRuns(document);
+        var c = document.querySelector('.posts-container');
+        if (!c) return;
+        // 新着レスなど、あとから追加されたレスにも適用する
+        new MutationObserver(function (muts) {
+            muts.forEach(function (mu) {
+                mu.addedNodes.forEach(function (nd) { if (nd.nodeType === 1) breakRuns(nd); });
+            });
+        }).observe(c, { childList: true, subtree: true });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
 </script>
 </body>
