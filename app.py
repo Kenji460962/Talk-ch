@@ -1770,6 +1770,14 @@ async def execute_query(sql, params=None):
 
     async with _db_lock:
         async def operation():
+            if (os.environ.get('TALKCH_ARCHIVE_DIR') and params
+                    and re.match(r"\s*INSERT\s+INTO\s+replies\s*\(thread_id\s*,", sql or "", re.I)):
+                check = await conn.execute("SELECT 1 FROM threads WHERE id = ?", [params[0]])
+                try:
+                    if not await check.fetchone():
+                        raise DatabaseQueryError("thread no longer exists")
+                finally:
+                    await check.close()
             cursor = await conn.execute(sql, params or [])
             try:
                 if is_write:
@@ -4432,8 +4440,15 @@ async def archive_view(request: Request, thread_id: int):
         def _fetch_archive():
             obj = s3_client.get_object(Bucket=R2_BUCKET_NAME, Key=archive_key)
             return obj['Body'].read()
-        raw = await run_in_threadpool(_fetch_archive)
-        payload = json.loads(raw.decode('utf-8'))
+        payload = None
+        if os.environ.get('TALKCH_ARCHIVE_DIR'):
+            indexed = await execute_query("SELECT thread_id FROM archived_threads_index WHERE thread_id = ?", [thread_id])
+            if indexed:
+                from local_archive import read_local
+                payload = await run_in_threadpool(read_local, thread_id)
+        if payload is None:
+            raw = await run_in_threadpool(_fetch_archive)
+            payload = json.loads(raw.decode('utf-8'))
     except Exception as e:
         print(f"過去ログ取得エラー(thread_id={thread_id}): {e}")
         return error_page("この過去ログは見つかりませんでした", 404)
@@ -4736,6 +4751,10 @@ async def rebuild_archive_index(request: Request):
 async def archive_old_threads(request: Request):
     if not _archive_secret_ok(request):
         return json_resp({"error": "unauthorized"}, 403)
+
+    if os.environ.get('TALKCH_ARCHIVE_DIR'):
+        from local_archive import archive_local
+        return await archive_local(await _get_db_conn(), _db_lock, load.finish_on_cancel, ARCHIVE_PINNED_IDS)
 
     days = int(os.environ.get('ARCHIVE_AFTER_DAYS', '30') or 30)
     cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
