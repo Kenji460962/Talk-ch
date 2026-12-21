@@ -40,6 +40,10 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         conn = await app._get_db_conn()
         await conn.executescript("""
             CREATE TABLE users(id INTEGER PRIMARY KEY, public_id TEXT, icon_path TEXT);
+            CREATE TABLE banned_ips(ip_address TEXT PRIMARY KEY);
+            CREATE TABLE banned_tokens(token TEXT PRIMARY KEY);
+            CREATE TABLE banned_devices(ip_key TEXT, device_hash TEXT);
+            CREATE TABLE banned_fps(fp TEXT PRIMARY KEY);
             CREATE TABLE threads(id INTEGER PRIMARY KEY, ip_address TEXT, user_id INTEGER);
             CREATE TABLE replies(id INTEGER PRIMARY KEY, thread_id INTEGER, content TEXT,
                 user_id INTEGER, poster_public_id TEXT, post_num INTEGER);
@@ -86,6 +90,44 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
                     "SELECT sum(x) FROM (WITH RECURSIVE n(x) AS "
                     "(VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT x FROM n)")
         self.assertEqual(await app.execute_query("SELECT 1 AS ok"), [{"ok": 1}])
+
+    async def test_empty_result_is_distinct_from_read_failure(self):
+        for pooled in (True, False):
+            with self.subTest(pooled=pooled), patch.object(
+                app, "_read_pool", app._read_pool if pooled else None
+            ):
+                self.assertEqual(await app.execute_query("SELECT id FROM users WHERE id = -1"), [])
+                with self.assertRaises(app.DatabaseQueryError) as raised:
+                    await app.execute_query("SELECT * FROM table_that_does_not_exist")
+                self.assertIsInstance(raised.exception.__cause__, aiosqlite.Error)
+                self.assertEqual(await app.execute_query("SELECT 1 AS ok"), [{"ok": 1}])
+
+    async def test_failed_write_rolls_back_and_connection_is_reusable(self):
+        conn = await app._get_db_conn()
+        await conn.execute("CREATE TABLE unique_test(value INTEGER UNIQUE)")
+        await conn.commit()
+        self.assertEqual(await app.execute_query("INSERT INTO unique_test VALUES (?)", [1]), [])
+        with self.assertRaises(app.DatabaseQueryError) as raised:
+            await app.execute_query("INSERT INTO unique_test VALUES (?)", [1])
+        self.assertIsInstance(raised.exception.__cause__, aiosqlite.IntegrityError)
+        self.assertFalse(conn.in_transaction)
+        await app.execute_query("INSERT INTO unique_test VALUES (?)", [2])
+        self.assertEqual(await app.execute_query("SELECT value FROM unique_test ORDER BY value"),
+                         [{"value": 1}, {"value": 2}])
+
+    async def test_ban_check_failure_rejects_request(self):
+        with patch.object(app, "execute_query", AsyncMock(side_effect=app.DatabaseQueryError("failed"))), \
+             patch.object(app, "_BANNED_IP_CACHE", {}), \
+             patch.object(app, "_BANNED_VISITOR_CACHE", {}):
+            transport = httpx.ASGITransport(app=app.app, client=("192.0.2.123", 1234))
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.get("/thread/1/get_new_replies")
+            self.assertEqual(response.status_code, 503)
+
+    async def test_login_database_failure_is_not_invalid_credentials(self):
+        with patch.object(app, "execute_query", AsyncMock(side_effect=app.DatabaseQueryError("failed"))):
+            with self.assertRaises(app.DatabaseQueryError):
+                await app._authenticate_user("test", "password")
 
     async def test_chat_list_caps_unread_work(self):
         conn = await app._get_db_conn()
