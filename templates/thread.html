@@ -355,7 +355,9 @@
             text-decoration: underline;
         }
 
-        .post-content { margin: 6px 0; word-break: break-all; white-space: pre-wrap; color: var(--text-main); line-height: 1.5; }
+        .post-content { margin: 6px 0; word-break: break-all; white-space: pre-wrap; color: var(--text-main); line-height: 1.5;
+            /* 「！！！！」「。。。。」などの禁則文字が連続しても、はみ出す前に強制的に折り返す */
+            overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
         .post-image { max-width: 280px; max-height: 280px; display: block; margin-top: 8px; border-radius: 6px; border: 1px solid var(--border-color); }
         
         /* 役職ごとの色設定 */
@@ -570,7 +572,7 @@
         border-bottom: 1px solid var(--border-color); padding: 8px 4px; cursor: pointer; font-family: inherit; }
     #search-panel .sp-item:hover { background: rgba(127,127,127,.15); }
     #search-panel .sp-meta { font-size: 11px; color: var(--text-muted); margin-bottom: 2px; }
-    #search-panel .sp-body { font-size: 13px; line-height: 1.5; word-break: break-word; }
+    #search-panel .sp-body { font-size: 13px; line-height: 1.5; word-break: break-word; overflow-wrap: anywhere; }
     #search-panel .sp-bulk { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px 0; font-size: 12px; }
     #search-panel .sp-bulk button { font-size: 12px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--border-color);
         background: none; color: inherit; cursor: pointer; }
@@ -3083,4 +3085,3 @@ window.MY_PUBLIC_ID = {{ ((current_member.public_id if current_member else '') o
 </script>
 </body>
 </html>
-
