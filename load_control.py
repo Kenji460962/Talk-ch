@@ -1,11 +1,14 @@
 """Single-worker admission, resource sampling and SQLite limits."""
 import asyncio
+import contextvars
 import logging
 import os
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
+from contextlib import asynccontextmanager
 
 import psutil
+import security_guard
 
 log = logging.getLogger(__name__)
 
@@ -26,10 +29,75 @@ metrics = Counter()
 gauges = Counter()
 pressure = False
 sample = {}
+_db_identity = contextvars.ContextVar("db_identity", default=None)
+_reader_slots = {}
 
 
 class DatabaseBusy(Exception):
     pass
+
+
+class DBIdentityMiddleware:
+    """Set a per-request identity after the signed session has been decoded."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        member = (scope.get("session") or {}).get("member_id")
+        token = security_guard._cookie(scope, b"user_bbs_token")
+        if member is not None:
+            identity = ("member", member)
+        elif security_guard.valid_token(token):
+            identity = ("token", token)
+        else:
+            identity = ("ip", security_guard.ip_key(security_guard._client_ip(scope)))
+        reset = _db_identity.set(identity)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _db_identity.reset(reset)
+
+
+@asynccontextmanager
+async def reader_identity_slot():
+    """Allow at most one concurrent pooled read per request identity."""
+    identity = _db_identity.get()
+    if identity is None:
+        yield
+        return
+    entry = _reader_slots.get(identity)
+    if entry is None:
+        entry = [asyncio.Lock(), 0]
+        _reader_slots[identity] = entry
+    lock = entry[0]
+    waiting = lock.locked()
+    if waiting and gauges["reader_identity_waiters"] >= DB_WAITERS:
+        metrics["db_identity_rejected"] += 1
+        raise DatabaseBusy()
+    entry[1] += 1
+    if waiting:
+        gauges["reader_identity_waiters"] += 1
+    acquired = False
+    try:
+        try:
+            async with asyncio.timeout(DB_WAIT):
+                await lock.acquire()
+                acquired = True
+        except TimeoutError:
+            metrics["db_identity_timeout"] += 1
+            raise DatabaseBusy() from None
+        finally:
+            if waiting:
+                gauges["reader_identity_waiters"] -= 1
+        yield
+    finally:
+        if acquired:
+            lock.release()
+        entry[1] -= 1
+        if not entry[1]:
+            _reader_slots.pop(identity, None)
 
 
 class BoundedLock:
@@ -133,14 +201,45 @@ class Bucket:
 
 
 WS_TOTAL = number("WS_TOTAL_LIMIT", 600, 10, 2000)
-ws_messages = Bucket(150, 300)
+ws_messages = Bucket(number("WS_MESSAGE_RATE", 150, 1, 5000),
+                     number("WS_MESSAGE_BURST", 300, 1, 10000))
+ws_pings = Bucket(number("WS_PING_RATE", 1000, 1, 10000),
+                  number("WS_PING_BURST", 1200, 1, 20000))
+WS_ID_RATE = number("WS_ID_RATE", 2.0, 0.1, 100.0)
+WS_ID_BURST = number("WS_ID_BURST", 6, 1, 500)
+WS_ID_MAX = number("WS_ID_MAX", 20000, 100, 100000)
+_ws_id_buckets = OrderedDict()
 
 
-def allow_ws_message():
-    if ws_messages.take():
-        return True
-    metrics["ws_message_dropped"] += 1
-    return False
+def allow_ws_message(ticket, lightweight=False):
+    """Limit each identity before consuming the process-wide budget."""
+    now = time.monotonic()
+    identity = ticket.keys[0] if ticket.keys else ("ip", ticket.ipk)
+    key = (identity, lightweight)
+    bucket = _ws_id_buckets.get(key)
+    if bucket is None:
+        # An idle bucket is safe to discard once it would be fully refilled.
+        idle = max(60.0, WS_ID_BURST / WS_ID_RATE)
+        if len(_ws_id_buckets) >= WS_ID_MAX:
+            while _ws_id_buckets:
+                oldest, candidate = next(iter(_ws_id_buckets.items()))
+                if now - candidate.at < idle:
+                    break
+                del _ws_id_buckets[oldest]
+            if len(_ws_id_buckets) >= WS_ID_MAX:
+                metrics["ws_identity_capacity"] += 1
+                return False
+        bucket = Bucket(WS_ID_RATE, WS_ID_BURST)
+        _ws_id_buckets[key] = bucket
+    allowed = bucket.take()
+    _ws_id_buckets.move_to_end(key)
+    if not allowed:
+        metrics["ws_identity_dropped"] += 1
+        return False
+    if not (ws_pings if lightweight else ws_messages).take():
+        metrics["ws_message_dropped"] += 1
+        return False
+    return True
 
 
 # rate/s, burst, maximum in flight. These are process-wide work budgets.
@@ -154,6 +253,50 @@ POLICIES = {
     "write": (12, 24, 6),
     "other": (100, 150, 64),
 }
+
+# Per-client budgets run before the shared route budget.
+HTTP_ID_POLICIES = {
+    "login": (1, 3), "chat_list": (2, 4), "replies": (5, 10),
+    "dm_read": (4, 8), "dm_write": (2, 4), "post": (2, 4),
+    "write": (3, 6), "other": (10, 20),
+}
+HTTP_ID_MAX = number("HTTP_ID_MAX", 30000, 100, 100000)
+HTTP_ID_SCALE = number("HTTP_ID_SCALE", 1.0, 0.1, 10.0)
+
+
+class ClientBudgets:
+    def __init__(self):
+        self.buckets = OrderedDict()
+
+    def allow(self, scope, route):
+        token = security_guard._cookie(scope, b"user_bbs_token")
+        if security_guard.valid_token(token):
+            identity = ("token", token)
+            scale = 1.0
+        else:
+            identity = ("ip", security_guard.ip_key(security_guard._client_ip(scope)))
+            # Shared networks need more room for first-time visitors.
+            scale = 3.0
+        key = (route, identity)
+        bucket = self.buckets.get(key)
+        rate, burst = HTTP_ID_POLICIES[route]
+        rate *= HTTP_ID_SCALE * scale
+        burst = max(1, burst * HTTP_ID_SCALE * scale)
+        if bucket is None:
+            now = time.monotonic()
+            if len(self.buckets) >= HTTP_ID_MAX:
+                while self.buckets:
+                    oldest, candidate = next(iter(self.buckets.items()))
+                    if now - candidate.at < 600:
+                        break
+                    del self.buckets[oldest]
+                if len(self.buckets) >= HTTP_ID_MAX:
+                    return False
+            bucket = Bucket(rate, burst)
+            self.buckets[key] = bucket
+        allowed = bucket.take()
+        self.buckets.move_to_end(key)
+        return allowed
 
 
 def classify(method, path):
@@ -180,6 +323,7 @@ class WorkLimitMiddleware:
     def __init__(self, app):
         self.app = app
         self.buckets = {key: Bucket(*values[:2]) for key, values in POLICIES.items()}
+        self.clients = ClientBudgets()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "websocket":
@@ -202,7 +346,7 @@ class WorkLimitMiddleware:
         limit = POLICIES[key][2]
         if pressure:
             limit = max(1, limit // 2)
-        if bucket.active >= limit or not bucket.take():
+        if not self.clients.allow(scope, key) or bucket.active >= limit or not bucket.take():
             metrics["rejected_" + key] += 1
             body = b'{"success":false,"error":"Service busy"}'
             await send({"type": "http.response.start", "status": 503, "headers": [

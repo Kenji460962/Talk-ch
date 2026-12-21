@@ -862,18 +862,19 @@ async def game_chat_ws(websocket: WebSocket, game: str, room_code: str):
     g = _deps['_g']
     ip = g['_ip_from_ws'](websocket)
     token = websocket.cookies.get('user_bbs_token')
-    ticket, _, _ = ws_guard.admit('game', ip, token, g['_ws_session_member'](websocket))
+    member = g['_ws_session_member'](websocket)
+    ticket, _, _ = ws_guard.admit('game', ip, token, member)
     if ticket is None:
         await websocket.close(code=1013)
         return
-    if not flood_guard.ws_acquire(ip, token):
+    if not flood_guard.ws_acquire(ip, token, member):
         ticket.cancel()
         await websocket.close(code=1013)
         return
     try:
         await _game_chat_body(websocket, game, room_code, ticket)
     finally:
-        flood_guard.ws_release(ip, token)
+        flood_guard.ws_release(ip, token, member)
         ticket.release()
 
 

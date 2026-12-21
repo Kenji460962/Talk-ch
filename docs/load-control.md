@@ -53,3 +53,12 @@ node --test tests/reply_sync.test.cjs
 4. 1 worker とWSフレーム上限を確認してデプロイする。Cloudflare/nginxの経路とヘッダー設定を確認し、短時間のスモークテストを行う。
 5. 管理画面の `load_control`、503率、DB待機、WALサイズ、WS切断率を監視する。閾値は実測に合わせて調整する。
 6. 問題があればまずアプリを前のバージョンへ戻す。DB復元が必要な場合は全書き込みを停止し、障害時DBを保全してから復元する。バックアップ取得後の更新は復元で失われるため、差分を確認してから実施する。
+
+## WS・HTTP・DB の公平性
+
+- WS の受信は既存の接続単位制限を通過した後、会員IDまたは端末単位の予算を確認する。ping とゲーム等のメッセージは別の全体予算を使用する。
+- スレッド・ゲームのログイン済み会員は会員ID単位で接続を数える。ゲストの端末・IP上限とプロセス全体の上限は維持する。
+- HTTP は用途別の全体予算に加え、端末単位の予算を先に確認する。cookie のない接続には共有IPを考慮した枠を使う。cookie の形式は認証の証明として扱わない。
+- 読み取りプールは同一会員・端末の同時実行を1件に抑える。DB枠待機には既存の `DB_WAIT_SECONDS` と `DB_MAX_WAITERS` を適用する。複数の識別子を使うアクセスには全体上限も必要になる。
+
+調整可能な環境変数は `WS_PER_TOKEN`、`WS_PER_MEMBER`、`WS_PER_IP`、`WS_PER_ANON_IP`、`WS_THREAD_GAME_TOTAL`、`WS_MESSAGE_RATE`、`WS_MESSAGE_BURST`、`WS_PING_RATE`、`WS_PING_BURST`、`WS_ID_RATE`、`WS_ID_BURST`、`WS_ID_MAX`、`HTTP_ID_SCALE`、`HTTP_ID_MAX`。初期値から変更する場合は、拒否数、DB待機、WSキューと正常利用の応答を確認する。

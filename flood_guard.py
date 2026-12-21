@@ -104,7 +104,18 @@ REGISTER_MIN_FILL = 2.0                    # 登録フォームを開いてか�
 FORM_MIN_FILL = 1.0                        # ページ表示からこの秒数未満の送信は自動化とみなす
 FORM_TOKEN_TTL = 6 * 3600
 # --- WebSocket ---
-WS_PER_TOKEN, WS_PER_IP, WS_PER_ANON_IP, WS_TOTAL = 8, 150, 30, 500   # WS_TOTAL: 1500→500(512MB環境で収まる本数。DM用は app.py の DM_WS_TOTAL_MAX で別管理)
+def _ws_limit(name, default, maximum):
+    try:
+        return max(1, min(maximum, int(os.environ.get(name, default))))
+    except (ValueError, TypeError):
+        return default
+
+
+WS_PER_TOKEN = _ws_limit("WS_PER_TOKEN", 8, 100)
+WS_PER_MEMBER = _ws_limit("WS_PER_MEMBER", 8, 100)
+WS_PER_IP = _ws_limit("WS_PER_IP", 150, 2000)
+WS_PER_ANON_IP = _ws_limit("WS_PER_ANON_IP", 30, 1000)
+WS_TOTAL = _ws_limit("WS_THREAD_GAME_TOTAL", 500, 2000)
 TRACK_MAX_KEYS = 30000                    # 各表の件数の上限(メモリ保護)
 
 Decision = namedtuple('Decision', 'action wait reason message')   # action: ok / wait / challenge / reject
@@ -640,7 +651,7 @@ async def check_post(ip, token, dev, content, thread_id=0, *, is_member=False,
             for k in keys:
                 _muted[k] = now + MUTE_SECONDS
             _mark_hot(ipk, now)
-            print(f'[flood_guard] {primary[0]}:{str(primary[1])[:10]} を {MUTE_SECONDS}秒ミュート(確認を通らず悪質な行動を繰り返した)')
+            print(f'[flood_guard] {primary[0]}: {MUTE_SECONDS}s mute')
         return blocked
 
     # --- 記録(ここまで通った投稿だけ) ---
@@ -707,16 +718,20 @@ def snapshot() -> dict:
 # =========================================================
 # WebSocket の同時接続数
 # =========================================================
-def ws_acquire(ip, token) -> bool:
-    """接続してよいなら True を返して1本分を数える。切断時は必ず ws_release を呼ぶ。"""
+def _ws_keys(ip, token, member_id):
+    if member_id is not None:
+        return [(('wm', member_id), WS_PER_MEMBER)]
+    ipk = security_guard.ip_key(ip) if ip else 'unknown'
+    if security_guard.valid_token(token):
+        return [(('wt', token), WS_PER_TOKEN), (('wi', ipk), WS_PER_IP)]
+    return [(('wa', ipk), WS_PER_ANON_IP)]
+
+
+def ws_acquire(ip, token, member_id=None) -> bool:
     global _ws_total
     if _ws_total >= WS_TOTAL:
         return False
-    ipk = security_guard.ip_key(ip) if ip else 'unknown'
-    if security_guard.valid_token(token):
-        keys = [(('wt', token), WS_PER_TOKEN), (('wi', ipk), WS_PER_IP)]
-    else:
-        keys = [(('wa', ipk), WS_PER_ANON_IP)]
+    keys = _ws_keys(ip, token, member_id)
     if any(_ws_count.get(k, 0) >= cap for k, cap in keys):
         return False
     for k, _cap in keys:
@@ -725,11 +740,9 @@ def ws_acquire(ip, token) -> bool:
     return True
 
 
-def ws_release(ip, token):
+def ws_release(ip, token, member_id=None):
     global _ws_total
-    ipk = security_guard.ip_key(ip) if ip else 'unknown'
-    keys = [('wt', token), ('wi', ipk)] if security_guard.valid_token(token) else [('wa', ipk)]
-    for k in keys:
+    for k, _ in _ws_keys(ip, token, member_id):
         n = _ws_count.get(k, 0) - 1
         if n > 0:
             _ws_count[k] = n

@@ -4,7 +4,7 @@ flood_guard.py  … 書き込み(POST)の中身と振る舞い。スレ用WebSoc
 ws_guard.py     … 次の3つだけを担当する。flood_guard の同時接続数の上限とは重複しない。
   ① 再接続の頻度制限      : 切って繋いでを繰り返す接続を、会員/端末/IPの単位で絞る
   ② 接続後のメッセージ頻度 : 接続ごとのトークンバケット + 違反の積み上げ(ping連打・巨大メッセージ)
-  ③ DM用WebSocketのIP単位の同時接続上限 (スレ用は flood_guard.ws_acquire が既に持っているので作らない)
+  ③ 未ログインのDM用WebSocketのIP単位の同時接続上限
 既存の会員単位の上限(app.py の _dm_ws_acquire / DM_WS_PER_MEMBER_MAX)・端末単位の上限は、そのまま残る。
 
 ■ 「攻撃者の通信で正常ユーザーが巻き込まれない」ための設計
@@ -171,7 +171,7 @@ def _ip_violation(ipk, now):
     dq.append(now)
     if len(dq) >= IP_VIOL_LIMIT[1]:
         _ip_penalty[ipk] = now + IP_PENALTY_SECONDS
-        print(f'[ws_guard] {ipk} から実績のない接続の違反が多発。{int(IP_PENALTY_SECONDS)}秒、未知の接続を止めます(会員・実績ある端末は影響なし)')
+        print('[ws_guard] unknown connection violations: temporary limit')
         dq.clear()
 
 
@@ -330,7 +330,7 @@ def admit(scope, ip, token=None, member_id=None):
 
     # --- ③ DMのIP単位の同時接続(スレ用は flood_guard 側) ---
     dm_counted = False
-    if scope == 'dm':
+    if scope == 'dm' and not member_id:
         if _dm_ip.get(ipk, 0) >= DM_WS_PER_IP:
             _stats['denied_capacity'] += 1
             return None, 5, 'ip_capacity'

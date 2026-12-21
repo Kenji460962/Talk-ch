@@ -628,6 +628,7 @@ class _StaffSyncMiddleware:
 
 app.add_middleware(_StaffSyncMiddleware)
 app.add_middleware(_SitePresenceMiddleware)
+app.add_middleware(load.DBIdentityMiddleware)
 # Secure属性: 本番はHTTPS(Cloudflare経由)なので既定で有効。http://localhost で試すときだけ SESSION_HTTPS_ONLY=0 にする。
 app.add_middleware(
     SessionMiddleware, secret_key=FLASK_SECRET_KEY,
@@ -1065,7 +1066,7 @@ async def _ws_apply_msg_limit(ticket, websocket, msg) -> bool:
     """受信1通をws_guardで判定する。True=処理してよい / False=捨てた(切断が必要な場合は閉じて例外で抜ける)。"""
     verdict = ticket.on_message(len(msg.encode("utf-8")) if isinstance(msg, str) else len(msg))
     if verdict == 'ok':
-        return load.allow_ws_message()
+        return load.allow_ws_message(ticket, lightweight=(msg == 'ping'))
     if verdict == 'close':
         raise WebSocketDisconnect(1008)
     return False
@@ -1075,20 +1076,21 @@ async def _ws_apply_msg_limit(ticket, websocket, msg) -> bool:
 async def thread_ws(websocket: WebSocket, thread_id: int):
     _ws_ip = _ip_from_ws(websocket)
     _ws_tok = websocket.cookies.get('user_bbs_token')
+    _member = _ws_session_member(websocket)
     # ① 再接続の頻度制限(ws_guard)。DBを引くBAN確認よりも前に、acceptする前に判定する。
     _ticket, _wait, _why = ws_guard.admit('thread', _ws_ip, _ws_tok, _ws_session_member(websocket))
     if _ticket is None:
         await websocket.close(code=1013)
         return
     # 同時接続数の上限(端末ごと・IPごと・サイト全体)は既存のflood_guardが担当。
-    if not flood_guard.ws_acquire(_ws_ip, _ws_tok):
+    if not flood_guard.ws_acquire(_ws_ip, _ws_tok, _member):
         _ticket.cancel()
         await websocket.close(code=1013)
         return
     try:
         await _thread_ws_body(websocket, thread_id, _ticket)
     finally:
-        flood_guard.ws_release(_ws_ip, _ws_tok)
+        flood_guard.ws_release(_ws_ip, _ws_tok, _member)
         _ticket.release()
 
 
@@ -1708,6 +1710,11 @@ async def _close_read_pool():
 
 
 async def _execute_read(sql, params):
+    async with load.reader_identity_slot():
+        return await _execute_read_owned(sql, params)
+
+
+async def _execute_read_owned(sql, params):
     """SELECTを読み取り専用接続で実行する。失敗したら呼び出し側が従来経路に切り替える。"""
     global _d1_slow_query_total
     pool = _read_pool

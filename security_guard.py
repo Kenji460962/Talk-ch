@@ -602,7 +602,7 @@ class GuardMiddleware:
             st.append(now)
             secs = BLOCK_STEPS[min(len(st), len(BLOCK_STEPS)) - 1]
         self._blocked_until[ident] = max(self._blocked_until.get(ident, 0), now + secs)
-        print(f"[security_guard] {kind}:{str(ident[1])[:12]} を {secs} 秒ブロック(制限超過の繰り返し)")
+        print(f"[security_guard] {kind}: {secs}s block")
 
     def _settle(self, ctx, idents, token, dev, ip, now):
         """リクエスト終了後に、処理中に記録された悪用フラグを集計する。"""
