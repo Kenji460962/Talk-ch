@@ -1479,7 +1479,12 @@ async def enforce_ban_and_issue_ids(request: Request, call_next):
         headers.append((b'cookie', "; ".join(f"{k}={v}" for k, v in cookies.items()).encode('latin-1', 'ignore')))
         request.scope['headers'] = headers
 
-    hit = await check_visitor_ban(request)
+    try:
+        hit = await check_visitor_ban(request)
+    except (DatabaseQueryError, load.DatabaseBusy):
+        # ミドルウェアはルートの例外ハンドラーより外側で動作する。
+        return JSONResponse({"success": False, "error": "Service unavailable"}, status_code=503,
+                            headers={"Retry-After": "2", "Cache-Control": "no-store"})
     if hit:
         wants_json = path.startswith('/api/') or request.method != 'GET' or not _wants_html(request)
         if wants_json:
@@ -1720,6 +1725,22 @@ async def _execute_read(sql, params):
         pool.put_nowait(conn)
 
 
+class DatabaseQueryError(Exception):
+    """SQLite の実行失敗。検索結果が空の場合とは区別する。"""
+
+
+def _raise_query_error(exc):
+    if isinstance(exc, aiosqlite.OperationalError) and (
+        "interrupt" in str(exc).lower() or "locked" in str(exc).lower()
+        or "busy" in str(exc).lower()
+    ):
+        raise load.DatabaseBusy() from exc
+    # SQL やパラメータには利用者の情報が含まれ得る。
+    print(f"SQLite query failed: {type(exc).__name__} "
+          f"({getattr(exc, 'sqlite_errorname', 'unknown')})")
+    raise DatabaseQueryError("SQLite query failed") from exc
+
+
 async def execute_query(sql, params=None):
     """ローカル SQLite(aiosqlite)へ非同期で問い合わせる。
 
@@ -1727,21 +1748,15 @@ async def execute_query(sql, params=None):
     - SELECT: 辞書(dict)のリストを返す(カラム名でアクセス可能)。
     - INSERT/UPDATE/DELETE: 実行後に自動で commit() し、空リストを返す。
     """
-    global _d1_slow_query_total
     if _read_pool is not None and sql and _SELECT_RE.match(sql):
         try:
             return await _execute_read(sql, params)
-        except load.DatabaseBusy:
-            raise
-        except aiosqlite.OperationalError as e:
-            if "interrupt" in str(e).lower() or "locked" in str(e).lower():
-                raise load.DatabaseBusy() from e
-            print(f"SQLite Query Error(読取): {e} / {sql[:200]}")
-            return []
-        except Exception as e:
-            print(f"SQLite Query Error(読取): {e} / {sql[:200]}")
-            return []
-    conn = await _get_db_conn()
+        except aiosqlite.Error as e:
+            _raise_query_error(e)
+    try:
+        conn = await _get_db_conn()
+    except aiosqlite.Error as e:
+        _raise_query_error(e)
     is_write = bool(_DB_WRITE_RE.match(sql or ""))
 
     async with _db_lock:
@@ -1759,14 +1774,9 @@ async def execute_query(sql, params=None):
             return await load.run_sql(conn, operation)
         except BaseException as e:
             await conn.rollback()
-            if isinstance(e, asyncio.CancelledError):
-                raise
-            if isinstance(e, aiosqlite.OperationalError) and (
-                "interrupt" in str(e).lower() or "locked" in str(e).lower()
-            ):
-                raise load.DatabaseBusy() from e
-            print(f"SQLite Query Error: {e} / {sql[:200] if sql else sql}")
-            return []
+            if isinstance(e, aiosqlite.Error):
+                _raise_query_error(e)
+            raise
 
 
 _last_cpu_usage_usec = None
@@ -2425,9 +2435,11 @@ async def is_banned_ip(ip):
         if not res:
             _BANNED_IP_CACHE[ip] = time.time()
         return len(res) > 0
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"BANチェックエラー: {e}")
-        return False
+        raise
 
 
 async def is_banned_token(token):
@@ -2442,9 +2454,11 @@ async def is_banned_token(token):
         if not res:
             _BANNED_TOKEN_CACHE[token] = time.time()
         return len(res) > 0
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"トークンBANチェックエラー: {e}")
-        return False
+        raise
 
 
 async def is_banned_member_public_id(public_id):
@@ -2453,9 +2467,11 @@ async def is_banned_member_public_id(public_id):
     try:
         res = await execute_query("SELECT * FROM banned_members WHERE public_id = ?", [public_id])
         return len(res) > 0
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"会員BANチェックエラー: {e}")
-        return False
+        raise
 
 
 # =========================
@@ -2564,9 +2580,11 @@ async def _check_ban_identity(ip, token, dev_token, device_hash, is_write: bool,
         if not pair_res and not fp_res:
             _BANNED_VISITOR_CACHE[cache_key] = time.time()
         return None
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"BANチェックエラー: {e}")
-        return None
+        raise
 
 
 async def _bind_banned_identity(ip, token, dev_token, device_hash, reason='linked', fp=None):
@@ -2638,6 +2656,8 @@ async def ws_is_banned(websocket: WebSocket) -> bool:
         public_id = websocket.session.get('member_public_id')
         if public_id and await is_banned_member_public_id(public_id):
             return True
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception:
         pass
     return False
@@ -2716,9 +2736,11 @@ async def is_shadow_banned(token, dev_token, public_id, trust_member=False) -> b
         all_rows = await execute_query(
             f"SELECT shadow_key, reason, expires_at FROM shadow_bans WHERE shadow_key IN ({ph}) "
             "AND (expires_at IS NULL OR expires_at > ?)", ks + [datetime.utcnow().isoformat()]) or []
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"サイレントBAN判定エラー: {e}")
-        return False
+        raise
     rows = all_rows
     if trust_member:
         rows = [r for r in all_rows if r['shadow_key'].startswith('m:') or _shadow_reason_is_manual(r.get('reason'))]
@@ -2924,6 +2946,8 @@ async def member_is_seasoned(request: Request, public_id) -> bool:
                     "SELECT COUNT(*) AS cnt FROM (SELECT 1 FROM replies WHERE poster_public_id = ? LIMIT ?)",
                     [public_id, PROBATION_MIN_POSTS])
                 ok = bool(cnt) and cnt[0]['cnt'] >= PROBATION_MIN_POSTS
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"試用期間の判定エラー: {e}")
         return True       # 障害時に会員全員の書き込みを絞らないよう、通す側に倒す
@@ -2989,8 +3013,11 @@ async def _register_rate_exceeded(request: Request, ip) -> bool:
                 "WHERE reg_ip = ? AND created_at > datetime('now', '-1 day')", [ban_ip_key(ip)])
             if rows and ((rows[0]['h'] or 0) >= REG_PER_IP_HOUR or (rows[0]['d'] or 0) >= REG_PER_IP_DAY):
                 return True
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"登録数の確認エラー: {e}")
+        raise
     return False
 
 
@@ -3187,9 +3214,11 @@ async def get_member_public_id(request: Request):
             await execute_query("UPDATE users SET public_id = ? WHERE id = ?", [public_id, member_id])
         request.session['member_public_id'] = public_id
         return public_id
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"public_id取得エラー: {e}")
-        return None
+        raise
 
 
 async def get_member_icon_path(request: Request):
@@ -3248,9 +3277,7 @@ async def _adgem_record_conversion_once(
     再送する場合(最大31回)はrequest_idが同じになるはずだが、万一取引自体が
     別のrequest_idで再送されても、transaction_id側の制約で二重付与を防げる。
 
-    execute_query()はエラーを内部で握りつぶして[]を返す仕様のため、
-    「UNIQUE制約違反(=重複受信)」を判定するにはここだけ専用の低レベル
-    実装にする必要がある。
+    UNIQUE制約違反を重複として区別するため、専用の低レベル実装を使う。
     """
     conn = await _get_db_conn()
     async with _db_lock:
@@ -3569,9 +3596,11 @@ async def _authenticate_user(username: str, password: str):
 
     try:
         res = await execute_query("SELECT * FROM users WHERE username = ?", [username])
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"ログインエラー: {e}")
-        res = []
+        raise
     user = res[0] if res else None
     if not user:
         await pw_check(_DUMMY_PW_HASH, password)   # ユーザーが存在しなくても同じ時間をかける(存在確認の防止)
@@ -6536,8 +6565,10 @@ async def _reply_point_was_awarded(reply_id):
     try:
         rows = await execute_query("SELECT 1 FROM point_history WHERE idempotency_key = ? LIMIT 1", [f'thread_reply:{reply_id}'])
         return bool(rows)
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception:
-        return None
+        raise
 
 
 _REPLY_BONUS_SELECT = (
@@ -6551,9 +6582,11 @@ async def _fetch_reply_bonus_rows(where_sql: str, params: list) -> list:
     スレを削除する前に呼んでおく必要がある(削除後はスレ主を調べられなくなる)。"""
     try:
         return await execute_query(_REPLY_BONUS_SELECT + f"WHERE {where_sql} ORDER BY r.id LIMIT 5000", params) or []
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"ポイント取り消し候補の取得エラー: {e}")
-        return []
+        raise
 
 
 async def _revoke_reply_bonus_rows(rows: list, label: str) -> int:
@@ -6596,9 +6629,11 @@ async def _revoke_reply_bonus_rows(rows: list, label: str) -> int:
         if revoked:
             print(f"{label}のポイントを取り消しました: {revoked}pt")
         return revoked
+    except (DatabaseQueryError, load.DatabaseBusy):
+        raise
     except Exception as e:
         print(f"ポイント取り消しエラー({label}): {e}")
-        return 0
+        raise
 
 
 async def _schedule_revoke_rows(rows: list, label: str):
@@ -9505,6 +9540,8 @@ async def _build_ban_lists():
     async def _q(sql, params=None):
         try:
             return await execute_query(sql, params or []) or []
+        except (DatabaseQueryError, load.DatabaseBusy):
+            raise
         except Exception as e:
             print(f"BAN一覧の取得エラー: {e}")
             return []
