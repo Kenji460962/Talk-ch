@@ -2335,7 +2335,7 @@
     const CATEGORY_META = {{ category_meta_json | safe }};
 
     // ログイン中の会員情報（スレ立て直後にその場でスレ主表示を組み立てるために使う）
-    const CURRENT_MEMBER = {{ current_member_json | safe }};
+    const CURRENT_MEMBER = {{ current_member | tojson }};
 
     // ---- ⭐お気に入り ----
     function scrollFav(dir) {

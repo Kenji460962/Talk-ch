@@ -1016,7 +1016,7 @@
                         data-admin="{{ '1' if is_admin_user else '' }}"
                         aria-haspopup="menu" aria-label="その他の操作">⋯</button>
             </div>
-            <div class="post-content">{{ r.content | safe }}</div>
+            <div class="post-content">{{ r.content }}</div>
             {% if r.image_url %}
             <a href="{{ r.image_url }}" target="_blank">
                 <img src="{{ r.image_url }}" class="post-image" loading="lazy">
@@ -1123,7 +1123,7 @@
     <script>
     // ページ全体(このscriptタグ内のどこからでも)使えるよう、トップレベルで宣言する
     const currentMemberUsername = {% if current_member %}"{{ current_member.username }}"{% else %}null{% endif %};
-    const CURRENT_MEMBER = {{ current_member_json | safe }};
+    const CURRENT_MEMBER = {{ current_member | tojson }};
 
     // ---- トースト表示 ----
     function showToast(text, href) {

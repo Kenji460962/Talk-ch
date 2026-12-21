@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import json
 import html
+from post_render import post_html
 import os
 import hashlib
 import hmac
@@ -4453,7 +4454,7 @@ async def archive_view(request: Request, thread_id: int):
             # <script> などがそのまま実行されうるXSSがあった。保存時に html.escape された
             # テキストが入っているので、いったん戻してから linkify(全文字をエスケープして
             # URLだけを<a>にする)で組み立て直す。タグは必ず無害化され、&gt;&gt;1 も正しく出る。
-            r['content'] = linkify(html.unescape(str(r['content'])))
+            r['content'] = post_html(r['content'])
 
     return templates.TemplateResponse(request, 'archive_view.html', {
         'thread': thread, 'replies': replies, 'archived_at': payload.get('archived_at')
@@ -5664,7 +5665,7 @@ async def get_older_replies(request: Request, thread_id: int):
                     content_str = str(reply_dict['content'])
                     content_str = re.sub(r'(https?://[^\s<>]+)', r'<a href="\1" target="_blank" style="color: #38bdf8; text-decoration: underline;">\1</a>', content_str)
                     content_str = re.sub(r'&gt;&gt;(\d+)|>>(\d+)', r'<a href="#post-\1\2" class="post-anchor" onclick="scrollToPost(\1\2); return false;">&gt;&gt;\1\2</a>', content_str)
-                    reply_dict['content'] = content_str
+                    reply_dict['content'] = post_html(reply_dict['content'])
                 except Exception:
                     pass
             reply_dict['is_op'] = bool(op_user_id) and reply_dict.get('user_id') == op_user_id
@@ -5895,7 +5896,7 @@ async def get_new_replies(request: Request, thread_id: int):
                         r'<a href="#post-\1\2" class="post-anchor" onclick="scrollToPost(\1\2); return false;">&gt;&gt;\1\2</a>',
                         content_str
                     )
-                    reply_dict['content'] = content_str
+                    reply_dict['content'] = post_html(reply_dict['content'])
                 except Exception:
                     pass
 
@@ -6078,7 +6079,7 @@ async def thread_view(request: Request, thread_id: int):
                         content_str = str(new_reply['content'])
                         content_str = re.sub(r'(https?://[^\s<>]+)', r'<a href="\1" target="_blank" style="color: #38bdf8; text-decoration: underline;">\1</a>', content_str)
                         content_str = re.sub(r'&gt;&gt;(\d+)|>>(\d+)', r'<a href="#post-\1\2" class="post-anchor" onclick="scrollToPost(\1\2); return false;">&gt;&gt;\1\2</a>', content_str)
-                        new_reply['content'] = content_str
+                        new_reply['content'] = post_html(new_reply['content'])
 
                     # スレ主判定用のスレ情報・通し番号用の総数・投稿者アイコンは互いに
                     # 依存しないD1問い合わせ(+セッションキャッシュ)なので並列に投げる。
@@ -6195,7 +6196,7 @@ async def thread_view(request: Request, thread_id: int):
                 content_str = str(r['content'])
                 content_str = re.sub(r'(https?://[^\s<>]+)', r'<a href="\1" target="_blank" style="color: #38bdf8; text-decoration: underline;">\1</a>', content_str)
                 content_str = re.sub(r'&gt;&gt;(\d+)|>>(\d+)', r'<a href="#post-\1\2" class="post-anchor" onclick="scrollToPost(\1\2); return false;">&gt;&gt;\1\2</a>', content_str)
-                r['content'] = content_str
+                r['content'] = post_html(r['content'])
 
         op_user_id = resolve_op_user_id(thread)
         for r in thread['replies']:

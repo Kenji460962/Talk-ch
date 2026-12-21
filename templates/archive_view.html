@@ -429,7 +429,7 @@
                     <span class="post-date">{{ r.date }}</span>
                     <span class="post-uid">ID:{{ r.user_id }}</span>
                 </div>
-                <div class="post-content">{{ r.content | safe }}</div>
+                <div class="post-content">{{ r.content }}</div>
                 {% if r.image_url %}
                 <a class="post-image-link" href="{{ r.image_url }}" target="_blank" rel="noopener">
                     <img src="{{ r.image_url }}" class="post-image" alt="" loading="lazy">
