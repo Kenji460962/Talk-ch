@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import uuid
 import time
+import math
 import re
 import asyncio
 import random
@@ -6885,7 +6886,9 @@ async def ban_thread_owner(request: Request, thread_id: int):
 
 DM_MAX_LENGTH = 1000
 DM_HISTORY_LIMIT = 200
-DM_COOLDOWN_SECONDS = 1
+DM_COOLDOWN_SECONDS = load.number("DM_COOLDOWN_SECONDS", 1, 1, 60)
+DM_NEW_COOLDOWN_SECONDS = load.number("DM_NEW_COOLDOWN_SECONDS", 3, 1, 60)
+_DM_SEND_INFLIGHT = set()
 LAST_DM_TIMES: dict[int, float] = {}
 DM_MAX_IMAGE_BYTES = 5 * 1024 * 1024   # 送信できる画像の元サイズ上限(サーバー側で1600px・WebPに軽量化して保存)
 DM_ALLOWED_IMAGE_EXT = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
@@ -7853,12 +7856,27 @@ async def api_dm_send(request: Request, public_id: str):
         if not target_message:
             return json_resp({"success": False, "error": "返信先メッセージが見つかりません。"}, 400)
 
-    now = time.time()
-    last = LAST_DM_TIMES.get(member_id)
-    if last is not None and now - last < DM_COOLDOWN_SECONDS:
-        return json_resp({"success": False, "error": "送信が速すぎます。少し待ってください。"}, 429)
-    LAST_DM_TIMES[member_id] = now
+    if member_id in _DM_SEND_INFLIGHT:
+        return json_resp({"success": False, "error": "送信処理中です。"}, 409)
+    _DM_SEND_INFLIGHT.add(member_id)
+    try:
+        public = await get_member_public_id(request)
+        seasoned = await member_is_seasoned(request, public)
+        cooldown = DM_COOLDOWN_SECONDS if seasoned else DM_NEW_COOLDOWN_SECONDS
+        last = LAST_DM_TIMES.get(member_id)
+        remaining = cooldown - (time.time() - last) if last is not None else 0
+        if remaining > 0:
+            wait = math.ceil(remaining)
+            return json_resp({"success": False, "error": "送信が速すぎます。",
+                              "retry_after": wait}, 429)
+        return await _dm_send_saved(request, public_id, member_id, target_id,
+                                    conversation_id, content, upload, reply_to_id)
+    finally:
+        _DM_SEND_INFLIGHT.discard(member_id)
 
+
+async def _dm_send_saved(request, public_id, member_id, target_id, conversation_id,
+                         content, upload, reply_to_id):
     safe_content = html.escape(content)
     image_key = None
     if upload is not None:
@@ -7872,6 +7890,7 @@ async def api_dm_send(request: Request, public_id: str):
             "VALUES (?, ?, ?, ?, ?)",
             [conversation_id, member_id, safe_content, image_key, reply_to_id]
         )
+        LAST_DM_TIMES[member_id] = time.time()
         await execute_query(
             "UPDATE dm_conversations SET last_message_at = datetime('now') WHERE id = ?",
             [conversation_id]
