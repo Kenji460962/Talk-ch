@@ -4803,12 +4803,25 @@ async def archive_old_threads(request: Request):
     conn = await _get_db_conn()
     if await reply_ranking.installed(conn):
         from local_archive import archive_local
+        # The archive transaction holds the SQLite write lock. Bound remote
+        # storage waits and disable SDK retries while that lock is held.
+        archive_client = boto3.client(
+            's3', endpoint_url=os.environ.get('R2_ENDPOINT'),
+            aws_access_key_id=os.environ.get('R2_ACCESS_KEY_ID'),
+            aws_secret_access_key=os.environ.get('R2_SECRET_ACCESS_KEY'),
+            region_name=os.environ.get('R2_REGION', 'auto'),
+            config=s3_client.meta.config.merge(_BotoConfig(
+                connect_timeout=2, read_timeout=5,
+                retries={'total_max_attempts': 1, 'mode': 'standard'})))
         def publish_r2(root, tid, payload):
-            s3_client.put_object(Bucket=R2_BUCKET_NAME, Key=f"archive/thread_{tid}.json",
+            archive_client.put_object(Bucket=R2_BUCKET_NAME, Key=f"archive/thread_{tid}.json",
                 Body=json.dumps(payload, ensure_ascii=False, indent=2).encode('utf-8'),
                 ContentType='application/json')
             return payload['archived_at']
-        return await archive_local(conn, _db_lock, load.finish_on_cancel, ARCHIVE_PINNED_IDS, publisher=publish_r2)
+        try:
+            return await archive_local(conn, _db_lock, load.finish_on_cancel, ARCHIVE_PINNED_IDS, publisher=publish_r2)
+        finally:
+            archive_client.close()
 
     days = int(os.environ.get('ARCHIVE_AFTER_DAYS', '30') or 30)
     cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
