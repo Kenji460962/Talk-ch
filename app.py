@@ -4142,6 +4142,48 @@ async def roles(request: Request):
     return templates.TemplateResponse(request, 'roles.html', {})
 
 
+# Ranking results are cached briefly per period and authenticated identity.
+from collections import OrderedDict as _RankCache
+import reply_ranking
+_rank_cache = _RankCache()
+_rank_lock = asyncio.Lock()
+
+
+@app.get('/api/reply-ranking')
+async def reply_ranking_api(request: Request):
+    period = request.query_params.get('period', 'all')
+    if period not in ('all', 'week', 'month'):
+        return json_resp({"success": False, "error": "invalid period"}, 400)
+    public_id = None
+    if is_member_logged_in(request):
+        rows = await execute_query("SELECT public_id FROM users WHERE id = ?", [request.session.get('member_id')])
+        public_id = rows[0]['public_id'] if rows else None
+    base = (period, reply_ranking.bounds(period)[0])
+    async with _rank_lock:
+        now = time.monotonic()
+        hit = _rank_cache.get(base)
+        try:
+            if not hit or now - hit[0] >= 15:
+                result = await reply_ranking.get_ranking(execute_query, period, include_identities=True)
+                _rank_cache[base] = (now, result)
+            else:
+                result = hit[1]
+            me = result['_identities'].get(public_id) if public_id else None
+            if public_id and me is None:
+                key = (*base, public_id)
+                personal = _rank_cache.get(key)
+                if not personal or now - personal[0] >= 15:
+                    personal = (now, (await reply_ranking.get_ranking(execute_query, period, public_id))['me'])
+                    _rank_cache[key] = personal
+                me = personal[1]
+        except RuntimeError:
+            return json_resp({"success": False, "error": "ranking not ready"}, 503)
+        while len(_rank_cache) > 256:
+            _rank_cache.popitem(last=False)
+        return json_resp({"success": True, "period": period, "items": result['items'], "me": me})
+
+
+
 @app.get('/rankings')
 async def rankings(request: Request):
     async def top_n(game, n=30):
@@ -4755,6 +4797,31 @@ async def archive_old_threads(request: Request):
     if os.environ.get('TALKCH_ARCHIVE_DIR'):
         from local_archive import archive_local
         return await archive_local(await _get_db_conn(), _db_lock, load.finish_on_cancel, ARCHIVE_PINNED_IDS)
+
+    # Once the ranking ledger exists, preserve the archive rows in the same
+    # transaction as the database move, including for the legacy R2 backend.
+    conn = await _get_db_conn()
+    if await reply_ranking.installed(conn):
+        from local_archive import archive_local
+        # The archive transaction holds the SQLite write lock. Bound remote
+        # storage waits and disable SDK retries while that lock is held.
+        archive_client = boto3.client(
+            's3', endpoint_url=os.environ.get('R2_ENDPOINT'),
+            aws_access_key_id=os.environ.get('R2_ACCESS_KEY_ID'),
+            aws_secret_access_key=os.environ.get('R2_SECRET_ACCESS_KEY'),
+            region_name=os.environ.get('R2_REGION', 'auto'),
+            config=s3_client.meta.config.merge(_BotoConfig(
+                connect_timeout=2, read_timeout=5,
+                retries={'total_max_attempts': 1, 'mode': 'standard'})))
+        def publish_r2(root, tid, payload):
+            archive_client.put_object(Bucket=R2_BUCKET_NAME, Key=f"archive/thread_{tid}.json",
+                Body=json.dumps(payload, ensure_ascii=False, indent=2).encode('utf-8'),
+                ContentType='application/json')
+            return payload['archived_at']
+        try:
+            return await archive_local(conn, _db_lock, load.finish_on_cancel, ARCHIVE_PINNED_IDS, publisher=publish_r2)
+        finally:
+            archive_client.close()
 
     days = int(os.environ.get('ARCHIVE_AFTER_DAYS', '30') or 30)
     cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
