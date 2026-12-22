@@ -5561,13 +5561,7 @@ def _reply_row_to_client(r, post_num, op_user_id):
         except Exception:
             pass
     if d.get('content'):
-        try:
-            c = str(d['content'])
-            c = re.sub(r'(https?://[^\s<>]+)', r'<a href="\1" target="_blank" style="color: #38bdf8; text-decoration: underline;">\1</a>', c)
-            c = re.sub(r'&gt;&gt;(\d+)|>>(\d+)', r'<a href="#post-\1\2" class="post-anchor" onclick="scrollToPost(\1\2); return false;">&gt;&gt;\1\2</a>', c)
-            d['content'] = c
-        except Exception:
-            pass
+        d['content'] = post_html(d['content'])
     d['is_op'] = bool(op_user_id) and d.get('user_id') == op_user_id
     d['post_num'] = post_num
     return d
