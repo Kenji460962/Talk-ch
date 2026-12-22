@@ -2207,6 +2207,18 @@
         }
     }
 
+    // 引用リンクは初期表示・追加読み込み・単独表示のすべてで委譲する。
+    document.addEventListener('click', function (event) {
+        const target = event.target;
+        const anchor = target && target.closest && target.closest('a.post-anchor');
+        if (!anchor || event.defaultPrevented || event.button !== 0 ||
+            event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const match = /^#post-([0-9]+)$/.exec(anchor.getAttribute('href') || '');
+        if (!match) return;
+        event.preventDefault();
+        scrollToPost(Number(match[1]));
+    });
+
     // ジャンプしたレスを目立たせる(クラシック表示でも見えるよう、背景の直接指定ではなくクラスで出す)
     function flashPost(el) {
         if (!el) return;
@@ -2851,7 +2863,7 @@ window.MY_PUBLIC_ID = {{ ((current_member.public_id if current_member else '') o
             if (my !== popToken || !reply || !window.__renderDetachedReply) return;
             var el = window.__renderDetachedReply(reply);
             if (el) placePop(el, a);
-        });
+        }).catch(function () { /* Preview is optional. */ });
     }
     document.addEventListener('mouseover', function (e) {
         var t = e.target;
@@ -2879,48 +2891,49 @@ window.MY_PUBLIC_ID = {{ ((current_member.public_id if current_member else '') o
     var pending = new Map();    // 番号 -> 待っている resolve 関数の配列
     var timer = null;
 
-    async function flush(tries) {
-        tries = tries || 0;
+    function schedule() {
+        if (timer !== null || !pending.size) return;
+        timer = setTimeout(function () { timer = null; flush(); }, 60);
+    }
+
+    async function flush() {
         var nums = Array.from(pending.keys()).slice(0, 20);
-        if (!nums.length) return;
         var batch = new Map();
         nums.forEach(function (n) { batch.set(n, pending.get(n)); pending.delete(n); });
-        var map = null, retry = false;
         try {
             var res = await fetch('/thread/' + threadId + '/replies_by_num?nums=' + nums.join(','), { cache: 'no-store' });
-            if (res.status === 429 && tries < 4) {
-                retry = true;
-            } else {
-                var d = await res.json();
-                if (res.ok && d && d.success) {
-                    map = new Map();
-                    (d.replies || []).forEach(function (r) { map.set(Number(r.post_num), r); });
-                }
+            if (!res.ok) {
+                var failure = new Error('Reply request failed');
+                failure.status = res.status;
+                throw failure;
             }
-        } catch (e) { /* 通信失敗: 見つからなかった扱いで返す(次回また試せる) */ }
-        if (retry) {
-            batch.forEach(function (fns, n) { pending.set(n, (pending.get(n) || []).concat(fns)); });
-            setTimeout(function () { flush(tries + 1); }, 400);
-            return;
+            var data = await res.json();
+            if (!data || !data.success || !Array.isArray(data.replies)) throw new Error('Invalid reply response');
+            var found = new Map(data.replies.map(function (r) { return [Number(r.post_num), r]; }));
+            batch.forEach(function (waiters, n) {
+                var reply = found.get(n) || null;
+                if (reply) {
+                    cache.set(n, reply);
+                    if (cache.size > 200) cache.delete(cache.keys().next().value);
+                }
+                waiters.forEach(function (w) { w.resolve(reply); });
+            });
+        } catch (error) {
+            batch.forEach(function (waiters) { waiters.forEach(function (w) { w.reject(error); }); });
+        } finally {
+            schedule();
         }
-        batch.forEach(function (fns, n) {
-            var r = map ? (map.get(n) || null) : null;
-            if (r) cache.set(n, r);
-            fns.forEach(function (f) { f(r); });
-        });
-        if (pending.size) setTimeout(function () { flush(0); }, 200);
     }
 
     window.fetchReplyByNum = function (num) {
         num = Number(num);
-        if (!(num >= 1)) return Promise.resolve(null);
+        if (!Number.isSafeInteger(num) || num < 1 || num > 1000000) return Promise.resolve(null);
         if (cache.has(num)) return Promise.resolve(cache.get(num));
-        return new Promise(function (resolve) {
+        return new Promise(function (resolve, reject) {
             var arr = pending.get(num) || [];
-            arr.push(resolve);
+            arr.push({ resolve: resolve, reject: reject });
             pending.set(num, arr);
-            clearTimeout(timer);
-            timer = setTimeout(function () { flush(0); }, 60);   // 同時に出た分は1回のリクエストにまとめる
+            schedule();
         });
     };
 
@@ -2979,6 +2992,12 @@ window.MY_PUBLIC_ID = {{ ((current_member.public_id if current_member else '') o
                     body.appendChild(note);
                 }
             }
+        }).catch(function (error) {
+            if (sheet !== mine) return;
+            body.textContent = error && error.status === 429 ? 'アクセスが集中しています。少し待ってから再度お試しください。'
+                : error && error.status === 403 ? 'このレスを閲覧する権限がありません。'
+                : error && error.status >= 500 ? 'サーバーでエラーが発生しました。'
+                : '通信または表示に失敗しました。再度お試しください。';
         });
     };
 })();
