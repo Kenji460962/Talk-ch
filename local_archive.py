@@ -89,6 +89,9 @@ async def archive_local(conn, write_lock, finish_on_cancel, pinned_ids):
                 replies = await rows("SELECT * FROM replies WHERE thread_id = ? ORDER BY id ASC", (tid,))
                 payload = {"thread": thread, "replies": replies, "archived_at": datetime.utcnow().isoformat()}
                 # Finish the filesystem operation before releasing the DB lock on cancellation.
+                from reply_ranking import installed, record_source
+                if await installed(conn):
+                    await record_source(conn, tid, replies)
                 stamp = await finish_on_cancel(asyncio.to_thread(publish, root, tid, payload))
                 await write("DELETE FROM replies WHERE thread_id = ?", (tid,))
                 await write("DELETE FROM threads WHERE id = ?", (tid,))

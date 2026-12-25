@@ -4142,8 +4142,49 @@ async def roles(request: Request):
     return templates.TemplateResponse(request, 'roles.html', {})
 
 
-@app.get('/rankings')
-async def rankings(request: Request):
+# Ranking results are cached briefly per period and authenticated identity.
+from collections import OrderedDict as _RankCache
+import reply_ranking
+_rank_cache = _RankCache()
+_rank_lock = asyncio.Lock()
+
+
+@app.get('/api/reply-ranking')
+async def reply_ranking_api(request: Request):
+    period = request.query_params.get('period', 'all')
+    if period not in ('all', 'week', 'month'):
+        return json_resp({"success": False, "error": "invalid period"}, 400)
+    public_id = None
+    if is_member_logged_in(request):
+        rows = await execute_query("SELECT public_id FROM users WHERE id = ?", [request.session.get('member_id')])
+        public_id = rows[0]['public_id'] if rows else None
+    base = (period, reply_ranking.bounds(period)[0])
+    async with _rank_lock:
+        now = time.monotonic()
+        hit = _rank_cache.get(base)
+        try:
+            if not hit or now - hit[0] >= 15:
+                result = await reply_ranking.get_ranking(execute_query, period, include_identities=True)
+                _rank_cache[base] = (now, result)
+            else:
+                result = hit[1]
+            me = result['_identities'].get(public_id) if public_id else None
+            if public_id and me is None:
+                key = (*base, public_id)
+                personal = _rank_cache.get(key)
+                if not personal or now - personal[0] >= 15:
+                    personal = (now, (await reply_ranking.get_ranking(execute_query, period, public_id))['me'])
+                    _rank_cache[key] = personal
+                me = personal[1]
+        except RuntimeError:
+            return json_resp({"success": False, "error": "ranking not ready"}, 503)
+        while len(_rank_cache) > 256:
+            _rank_cache.popitem(last=False)
+        return json_resp({"success": True, "period": period, "items": result['items'], "me": me})
+
+
+
+async def _game_rankings():
     async def top_n(game, n=30):
         # player_key が 'member:<users.id>' の行だけ users と結合し、
         # プロフィールリンク用のpublic_idとアイコンURLを一緒に取得する。
@@ -4162,13 +4203,42 @@ async def rankings(request: Request):
         top_n('othello'), top_n('chess'), top_n('shogi'),
         battle_games.tetris.top_scores(30), battle_games.breakout.top_scores(30)
     )
-    return templates.TemplateResponse(request, 'rankings.html', {
+    return {
         'othello_ranking': othello_ranking,
         'chess_ranking': chess_ranking,
         'shogi_ranking': shogi_ranking,
         'tetris_ranking': tetris_ranking,
         'breakout_ranking': breakout_ranking,
-    })
+    }
+
+
+_game_rank_cache = None
+_game_rank_lock = asyncio.Lock()
+
+
+@app.get('/api/game-rankings')
+async def game_rankings_api():
+    global _game_rank_cache
+    async with _game_rank_lock:
+        now = time.monotonic()
+        if not _game_rank_cache or now - _game_rank_cache[0] >= 30:
+            data = await _game_rankings()
+            games = {}
+            for game in ('othello', 'chess', 'shogi', 'tetris', 'breakout'):
+                fields = ('display_name', 'icon_path', 'rating', 'best_score')
+                games[game] = [
+                    {**{k: row.get(k) for k in fields if k in row},
+                     'profile_url': '/profile/' + quote(str(row['public_id']), safe='')
+                     if row.get('public_id') else None}
+                    for row in data[game + '_ranking']
+                ]
+            _game_rank_cache = (now, games)
+        return json_resp({"success": True, "games": _game_rank_cache[1]})
+
+
+@app.get('/rankings')
+async def rankings(request: Request):
+    return templates.TemplateResponse(request, 'rankings.html', await _game_rankings())
 
 
 @app.get('/profile/edit')

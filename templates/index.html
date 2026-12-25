@@ -1047,6 +1047,7 @@
             border: 1px solid var(--card-border);
             border-radius: var(--radius-md);
             padding: 14px 16px;
+            width: 100%; font: inherit; text-align: left; cursor: pointer;
             text-decoration: none;
             color: var(--text);
             transition: border-color 0.15s ease;
@@ -1396,6 +1397,10 @@
                 <button class="side-nav-item" data-tab="games-tab" onclick="switchTab('games-tab', this)">
                     <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><circle cx="15.2" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="18" cy="11" r="1" fill="currentColor" stroke="none"/></svg></span>
                     <span class="nav-label">ゲーム</span>
+                </button>
+                <button class="side-nav-item" data-tab="rankings-tab" onclick="switchTab('rankings-tab', this)">
+                    <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4v2a4 4 0 0 0 4 4M17 6h3v2a4 4 0 0 1-4 4"/></svg></span>
+                    <span class="nav-label">ランキング</span>
                 </button>
 
 
@@ -1979,14 +1984,14 @@
                                     </a>
                                 </li>
                                 <li>
-                                    <a class="game-card-item" href="{{ url_for('rankings') }}" target="_blank">
+                                    <button type="button" class="game-card-item" data-open-ranking>
                                         <div class="game-card-icon">🏆</div>
                                         <div class="game-card-text">
                                             <div class="game-card-title">ランキングを見る</div>
-                                            <div class="game-card-desc">オセロ・チェス・将棋のレーティング順位</div>
+                                            <div class="game-card-desc">レス数ランキング・ゲームランキング</div>
                                         </div>
                                         <div class="game-card-chevron">›</div>
-                                    </a>
+                                    </button>
                                 </li>
                                <li>
                                     <a class="game-card-item" href="/casino">
@@ -1999,6 +2004,33 @@
                                     </a>
                                 </li>
                             </ul>
+                        </div>
+                    </div>
+
+                    <!-- ランキング専用画面 -->
+                    <div id="rankings-tab" class="content-section">
+                        <div class="glass-panel ranking-screen" id="ranking-panel">
+                            <h1 class="lobby-title" style="font-size:20px;">🏆 ランキング</h1>
+                            <div class="rr-tabs" role="group" aria-label="ランキング種類">
+                                <button type="button" data-ranking-mode="games" aria-pressed="true">ゲームランキング</button>
+                                <button type="button" data-ranking-mode="replies" aria-pressed="false">レス数ランキング</button>
+                            </div>
+                            <div class="rr-tabs rr-periods" role="group" aria-label="集計期間" hidden>
+                                <button type="button" data-period="all" aria-pressed="true">全期間</button>
+                                <button type="button" data-period="week" aria-pressed="false">週間</button>
+                                <button type="button" data-period="month" aria-pressed="false">月間</button>
+                            </div>
+                            <label class="ranking-game-label" for="ranking-game">ゲーム</label>
+                            <select id="ranking-game" aria-label="ゲームを選択">
+                                <option value="othello">オセロ</option>
+                                <option value="chess">チェス</option>
+                                <option value="shogi">将棋</option>
+                                <option value="tetris">テトリス</option>
+                                <option value="breakout">ブロック崩し</option>
+                            </select>
+                            <p id="ranking-status" role="status" aria-live="polite"></p>
+                            <ol id="ranking-list"></ol>
+                            <p id="ranking-me"></p>
                         </div>
                     </div>
 
@@ -2927,10 +2959,10 @@
 
 
 
-    // ?tab=threads|guide|games|profile のとき、対応するタブを開く（タブIDは「<名前>-tab」）
+    // ?tab=threads|guide|games|rankings|profile のとき、対応するタブを開く（タブIDは「<名前>-tab」）
     window.addEventListener('load', function() {
         var tabParam = new URLSearchParams(window.location.search).get('tab');
-        if (!['threads', 'guide', 'games', 'profile'].includes(tabParam)) return;
+        if (!['threads', 'guide', 'games', 'rankings', 'profile'].includes(tabParam)) return;
         var tabId = tabParam + '-tab';
         var btn = document.querySelector('[data-tab="' + tabId + '"]');
         if (btn) switchTab(tabId, btn);
@@ -2970,5 +3002,124 @@
 })();
 </script>
 {% endif %}
+<style>
+#ranking-panel .rr-tabs { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 18px; }
+#ranking-panel [hidden] { display:none !important; }
+#ranking-panel button, #ranking-game { color:inherit; background:transparent; border:1px solid var(--border);
+    border-radius:8px; padding:8px 12px; cursor:pointer; }
+#ranking-panel button[aria-pressed="true"] { background:var(--primary-soft); font-weight:700; }
+#ranking-game { margin:8px 0 14px; max-width:100%; }
+#ranking-list { list-style:none; padding:0; margin:8px 0; }
+#ranking-panel .rr-row { display:flex; align-items:center; gap:8px; padding:9px 0;
+    border-bottom:1px solid rgba(128,128,128,.25); font-size:14px; }
+#ranking-panel .rr-row img { width:34px; height:34px; object-fit:cover; border-radius:50%; flex:none; }
+#ranking-panel .rr-name { flex:1; min-width:0; overflow-wrap:anywhere; }
+#ranking-panel .rr-name a { color:inherit; text-decoration:none; }
+#ranking-panel .rr-name a:hover { color:var(--primary); text-decoration:underline; }
+#ranking-panel .rr-rank { min-width:2.5em; font-weight:bold; }
+#ranking-me { font-weight:600; }
+@media (max-width: 600px) {
+    #ranking-panel .rr-tabs { gap:6px; }
+    #ranking-panel button { padding:7px 9px; }
+}
+</style>
+<script>
+(() => {
+    const panel = document.getElementById('ranking-panel');
+    const list = document.getElementById('ranking-list');
+    const status = document.getElementById('ranking-status');
+    const me = document.getElementById('ranking-me');
+    const games = document.getElementById('ranking-game');
+    if (!panel) return;
+    let mode = 'games', period = 'all', sequence = 0, controller;
+    const tabs = [...panel.querySelectorAll('[data-ranking-mode]')];
+    const periodsBox = panel.querySelector('.rr-periods');
+    const periods = [...panel.querySelectorAll('[data-period]')];
+    function row(name, rank, value, icon, profileUrl) {
+        const li = document.createElement('li');
+        li.className = 'rr-row';
+        const number = document.createElement('span');
+        number.className = 'rr-rank';
+        number.textContent = ({1:'🥇', 2:'🥈', 3:'🥉'})[rank] || rank + '位';
+        li.append(number);
+        let image = null;
+        if (icon) {
+            try {
+                const url = new URL(icon, location.origin);
+                if (url.protocol === 'https:' || url.origin === location.origin) {
+                    image = document.createElement('img');
+                    image.src = url.href; image.alt = ''; image.loading = 'lazy';
+                }
+            } catch (_) {}
+        }
+        const label = document.createElement('span');
+        label.className = 'rr-name';
+        if (profileUrl && typeof profileUrl === 'string' && profileUrl.startsWith('/profile/')) {
+            const link = document.createElement('a');
+            link.href = profileUrl;
+            if (image) link.append(image);
+            const text = document.createElement('span');
+            text.textContent = name;
+            link.append(text);
+            label.append(link);
+        } else {
+            if (image) li.append(image);
+            label.textContent = name;
+        }
+        const score = document.createElement('span');
+        score.textContent = value;
+        li.append(label, score);
+        return li;
+    }
+    async function load() {
+        const current = ++sequence;
+        if (controller) controller.abort();
+        controller = new AbortController();
+        tabs.forEach(t => t.setAttribute('aria-pressed', String(t.dataset.rankingMode === mode)));
+        periods.forEach(t => t.setAttribute('aria-pressed', String(t.dataset.period === period)));
+        periodsBox.hidden = mode !== 'replies';
+        games.hidden = mode !== 'games';
+        panel.querySelector('.ranking-game-label').hidden = mode !== 'games';
+        list.replaceChildren(); me.textContent = ''; status.textContent = '読み込み中…';
+        try {
+            const endpoint = mode === 'replies' ? '/api/reply-ranking?period=' + encodeURIComponent(period)
+                : '/api/game-rankings';
+            const response = await fetch(endpoint, {signal: controller.signal, cache: 'no-store'});
+            if (!response.ok) throw new Error('request failed');
+            const data = await response.json();
+            if (current !== sequence) return;
+            if (!data.success) throw new Error('invalid response');
+            let rows;
+            if (mode === 'replies') {
+                rows = data.items.map(p => row(p.username, p.rank, p.reply_count + 'レス', p.icon_path, p.profile_url));
+                if (data.me) me.textContent = '自分の順位 ' + data.me.rank + '位 · ' + data.me.reply_count + 'レス';
+            } else {
+                const key = games.value;
+                rows = (data.games[key] || []).map((p, i) => row(p.display_name,
+                    i + 1, key === 'tetris' || key === 'breakout' ? p.best_score + '点' : p.rating + ' pt',
+                    p.icon_path, p.profile_url));
+            }
+            list.replaceChildren(...rows);
+            status.textContent = rows.length ? '' : 'まだ記録がありません。';
+        } catch (err) {
+            if (current === sequence && err.name !== 'AbortError')
+                status.textContent = 'ランキングを取得できませんでした。';
+        }
+    }
+    tabs.forEach(t => t.addEventListener('click', () => { mode = t.dataset.rankingMode; load(); }));
+    periods.forEach(t => t.addEventListener('click', () => { period = t.dataset.period; load(); }));
+    games.addEventListener('change', load);
+    const nav = document.querySelector('.side-nav-item[data-tab="rankings-tab"]');
+    if (nav) nav.addEventListener('click', () => { mode = 'games'; load(); });
+    document.querySelectorAll('[data-open-ranking]').forEach(button => button.addEventListener('click', () => {
+        mode = 'games';
+        switchTab('rankings-tab', nav);
+        load();
+    }));
+    window.addEventListener('load', () => {
+        if (new URLSearchParams(location.search).get('tab') === 'rankings') load();
+    });
+})();
+</script>
 </body>
 </html>
