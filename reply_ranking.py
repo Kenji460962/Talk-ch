@@ -206,6 +206,12 @@ def profile_lifetime_sql(public_id=None):
     return sql, args
 
 
+async def fetch_profile_lifetime_rows(execute_query, public_id=None):
+    """Execute the profile-total query with SQL and bound parameters separated."""
+    sql, params = profile_lifetime_sql(public_id)
+    return await execute_query(sql, params)
+
+
 def public_row(row):
     return {"rank": row["position"], "username": row["username"] or "退会済みユーザー",
             "icon_path": row["icon_path"] or "", "reply_count": row["n"],

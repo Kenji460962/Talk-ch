@@ -4165,7 +4165,7 @@ async def reply_ranking_api(request: Request):
         now = time.monotonic()
         hit = _rank_cache.get(base)
         if not hit or now - hit[0] >= 15:
-            ranked_rows = await execute_query(reply_ranking.profile_lifetime_sql())
+            ranked_rows = await reply_ranking.fetch_profile_lifetime_rows(execute_query)
             items = [reply_ranking.public_row(r) for r in ranked_rows[:100]]
             identities = {r['poster']: reply_ranking.public_row(r) for r in ranked_rows[:100]}
             result = {'items': items, '_identities': identities}
@@ -4177,7 +4177,7 @@ async def reply_ranking_api(request: Request):
             key = (*base, public_id)
             personal = _rank_cache.get(key)
             if not personal or now - personal[0] >= 15:
-                personal_rows = await execute_query(reply_ranking.profile_lifetime_sql(public_id))
+                personal_rows = await reply_ranking.fetch_profile_lifetime_rows(execute_query, public_id)
                 personal_row = next((r for r in personal_rows if r['poster'] == public_id), None)
                 personal = (now, reply_ranking.public_row(personal_row) if personal_row else None)
                 _rank_cache[key] = personal
