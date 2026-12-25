@@ -1,20 +1,20 @@
 /* talk-ch 季節演出(クリスマス → 新年)
    - 期間内だけ自動で有効。ユーザーは左下のボタンで切り替え可(localStorageに保存)
-   - 新年: 干支入り提灯・年越し花火・おみくじ(1日1回)。&done=1 で年明け後の表示を確認できる
+   - 新年: しめ縄・梅の花・年明けの花吹雪・おみくじ(1日1回)。&done=1 で年明け後の表示を確認できる
    - 確認用: URLに ?season=xmas (クリスマス) / ?season=newyear (新年) を付けると期間外でも表示 */
 (function () {
     'use strict';
 
     // ★ 表示する期間(月日を MMDD の数字で)
-    var XMAS_START = 1125, XMAS_END = 1226;   // クリスマス演出
-    var NY_START = 1230, NY_END = 103;        // 新年演出(12/30〜1/3。年をまたぐ)
+    var XMAS_START = 1125, XMAS_END = 1225;   // クリスマス演出
+    var NY_START = 1226, NY_END = 107;        // 新年演出(12/26〜1/7(松の内)。年をまたぐ)
     var PAGE_START = 1201, PAGE_END = 1226;   // 特設ページ(/season)の期間。app.py の SEASON_OPEN_MD / SEASON_CLOSE_MD と合わせる
     var KEY = 'talk_ch_season';
     var OLD_KEY = 'talk_ch_xmas';   // 旧名(ファイル名変更前に押したON/OFFを引き継ぐ)
 
     var root = document.documentElement;
     var ICON_TREE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5Q15.5 7 16.5 9.5H15Q19 13 20 15.5H18.5Q22 18.5 22.5 21H1.5Q2 18.5 5.5 15.5H4Q5 13 9 9.5H7.5Q8.5 7 12 2.5Z"/><rect x="10.7" y="21" width="2.6" height="2.5" rx="0.6"/></svg>';
-    var ICON_LANTERN = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2.5" width="8" height="2.2" rx="1"/><path d="M7.6 4.7Q3.6 12 7.6 19.3H16.4Q20.4 12 16.4 4.7Z"/><rect x="8" y="19.3" width="8" height="2.2" rx="1"/><path d="M12 21.5V24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+    var ICON_KAGAMI = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6" r="3.2"/><path d="M12 3Q14 .5 17 1.5Q15 4 12 3Z"/><ellipse cx="12" cy="11.8" rx="6" ry="3"/><ellipse cx="12" cy="16.6" rx="8.5" ry="3.3"/><path d="M5 20.5H19L17.5 23.5H6.5Z"/></svg>';
 
     var now0 = new Date();
     var v0 = (now0.getMonth() + 1) * 100 + now0.getDate();
@@ -36,7 +36,7 @@
     // 迎える年(12月なら翌年)と、その干支
     var nyYear = now0.getFullYear() + (now0.getMonth() >= 6 ? 1 : 0);
     var eto = '子丑寅卯辰巳午未申酉戌亥'.charAt((nyYear - 4) % 12);
-    var fwRaf = 0, fwCv = null;
+    var stem = '甲乙丙丁戊己庚辛壬癸'.charAt((nyYear - 4) % 10);
 
     var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     var garland, cv, ctx, btn;
@@ -61,6 +61,28 @@
         if (flakes.length > n) flakes.length = n;
     }
 
+    // 梅: 5枚の花びら。4つに1つは紅梅、残りは小さな金箔
+    function ume(f, t, i) {
+        ctx.beginPath();
+        if (i % 3) {
+            ctx.fillStyle = 'rgba(201,162,39,0.6)';
+            ctx.fillRect(f.x, f.y, f.r, f.r);
+            return;
+        }
+        var a0 = t / 2500 + f.ph, s = 1.4 + f.r * 0.7;
+        for (var k = 0; k < 5; k++) {
+            var a = a0 + k * 1.2566, px = f.x + Math.cos(a) * s, py = f.y + Math.sin(a) * s;
+            ctx.moveTo(px + s * 0.75, py);
+            ctx.arc(px, py, s * 0.75, 0, 6.2832);
+        }
+        ctx.fillStyle = i % 4 ? 'rgba(232,120,140,0.7)' : 'rgba(190,45,70,0.65)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, s * 0.4, 0, 6.2832);
+        ctx.fillStyle = '#E8C25A';
+        ctx.fill();
+    }
+
     function frame(t) {
         raf = requestAnimationFrame(frame);
         if (t - last < 33) return;            // 約30fpsに抑えてCPUを節約
@@ -72,14 +94,19 @@
             var f = flakes[i];
             f.y += f.vy * dt;
             f.x += Math.sin(t / 1000 * 0.8 + f.ph) * f.sw * dt;
-            if (f.y > H + 10) flakes[i] = f = newFlake(false);
+            if (f.y > H + 10) {
+                if (f.once) { flakes.splice(i--, 1); continue; }
+                flakes[i] = f = newFlake(false);
+            }
             if (f.x < -10) f.x = W + 10; else if (f.x > W + 10) f.x = -10;
+            if (ny) { ume(f, t, i); continue; }
             ctx.moveTo(f.x + f.r, f.y);
             ctx.arc(f.x, f.y, f.r, 0, 6.2832);
         }
-        // 明るい背景でも見えるよう薄い縁取り付き(新年は金粉)
-        ctx.fillStyle = ny ? 'rgba(255,214,102,0.95)' : 'rgba(255,255,255,0.92)';
-        ctx.strokeStyle = ny ? 'rgba(176,116,20,0.55)' : 'rgba(100,130,170,0.5)';
+        if (ny) return;
+        // 明るい背景でも見えるよう薄い縁取り付き
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.strokeStyle = 'rgba(100,130,170,0.5)';
         ctx.lineWidth = 0.8;
         ctx.fill();
         ctx.stroke();
@@ -96,89 +123,33 @@
         if (ctx) ctx.clearRect(0, 0, W, H);
     }
 
-    // 新年: 提灯を吊るす(120px幅のSVGを横に並べる。金の綱が弧を描き、中央から提灯が下がる)
-    function buildLanterns() {
-        // 提灯の胴(ふくらんだ形)と、蛇腹の横線を計算で作る
-        var L = [], R = [], ribs = '', y, hw;
-        for (y = 16; y <= 44; y++) {
-            hw = 10 + 9 * Math.sin(Math.PI * (y - 16) / 28);
-            L.push((60 - hw).toFixed(1) + ' ' + y);
-            R.unshift((60 + hw).toFixed(1) + ' ' + y);
-        }
-        var body = 'M' + L.join('L') + 'L' + R.join('L') + 'Z';
-        for (y = 20; y <= 40; y += 4) {
-            hw = 10 + 9 * Math.sin(Math.PI * (y - 16) / 28);
-            ribs += 'M' + (60 - hw).toFixed(1) + ' ' + y + 'Q60 ' + (y + 3) + ' ' + (60 + hw).toFixed(1) + ' ' + y;
-        }
-        var chars = ['賀', '正', eto, '年'];   // 「賀正」と干支
-        var w = window.innerWidth <= 560 ? 80 : 120, h = w * 62 / 120;   // スマホは小さめ
-        var n = Math.ceil(window.innerWidth / w) + 1, html = '';
+    // 新年: 細いしめ縄と紙垂(160px幅のSVGを横に並べる)
+    function buildShimenawa() {
+        var n = Math.ceil(window.innerWidth / 160) + 1, html = '';
+        var shide = 'M0 0H5V6H9V13H13V22H7V16H3V9H0Z';
         for (var i = 0; i < n; i++) {
-            html += '<svg width="' + w + '" height="' + h + '" viewBox="0 0 120 62" aria-hidden="true">' +
-                '<path d="M0 3Q60 10 120 3" fill="none" stroke="#C9971C" stroke-width="1.8"/>' +
-                '<g class="xl ' + (i % 2 ? 'a' : 'b') + '">' +
-                '<circle cx="60" cy="31" r="25" fill="#FFB74D" opacity="0.16"/>' +
-                '<path d="M60 6.5V12" stroke="#C9971C" stroke-width="1.4"/>' +
-                '<rect x="47" y="12" width="26" height="4.5" rx="1.5" fill="#2B2B2B"/>' +
-                '<rect x="47" y="13.7" width="26" height="1" fill="#C9971C" opacity="0.8"/>' +
-                '<path d="' + body + '" fill="#D32F2F"/>' +
-                '<path d="' + ribs + '" fill="none" stroke="#7F1414" stroke-width="0.9" opacity="0.65"/>' +
-                '<ellipse cx="49" cy="27" rx="2.4" ry="6.5" fill="#fff" opacity="0.22"/>' +
-                '<text x="60" y="31" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="700" ' +
-                    'font-family="serif" fill="#F5C542">' + chars[i % 4] + '</text>' +
-                '<rect x="47" y="43.5" width="26" height="4.5" rx="1.5" fill="#2B2B2B"/>' +
-                '<rect x="47" y="45.2" width="26" height="1" fill="#C9971C" opacity="0.8"/>' +
-                '<circle cx="60" cy="50.5" r="1.8" fill="#C9971C"/>' +
-                '<path d="M57.5 52L56 60M60 52V61M62.5 52L64 60" stroke="#C9971C" stroke-width="1.3" stroke-linecap="round"/>' +
-                '</g></svg>';
+            var twist = '';
+            for (var x = 4; x < 160; x += 8) {
+                var t = x / 160, y = 3 + 16 * t * (1 - t);
+                twist += 'M' + (x - 3) + ' ' + (y + 2).toFixed(1) + 'l6 -4';
+            }
+            html += '<svg width="160" height="34" viewBox="0 0 160 34" aria-hidden="true">' +
+                '<path d="M0 3Q80 11 160 3" fill="none" stroke="#C8A862" stroke-width="4.5"/>' +
+                '<path d="' + twist + '" stroke="#8C7038" stroke-width="1"/>' +
+                '<g transform="translate(74 8)"><path class="xl ' + (i % 2 ? 'a' : 'b') + '" d="' + shide + '" fill="#fff" stroke="#7D776C" stroke-width="1"/></g>' +
+                '</svg>';
         }
         garland.innerHTML = html;
     }
 
-    function stopFireworks() {
-        if (fwRaf) cancelAnimationFrame(fwRaf);
-        fwRaf = 0;
-        if (fwCv) fwCv.remove();
-        fwCv = null;
-    }
-    // 年越し花火(約6秒で自動終了。専用canvasは終わったら消す)
-    function fireworks() {
-        if (!on || reduce || document.hidden || fwCv) return;
-        fwCv = document.createElement('canvas');
-        fwCv.id = 'season-fireworks';
-        fwCv.setAttribute('aria-hidden', 'true');
-        fwCv.width = W; fwCv.height = H;
-        document.body.appendChild(fwCv);
-        var g = fwCv.getContext('2d');
-        var colors = ['#F5C542', '#E53935', '#FF8A65', '#AB47BC', '#29B6F6'];
-        var parts = [], start = 0, prev = 0, next = 0, count = 0;
-        fwRaf = requestAnimationFrame(function step(t) {
-            if (!start) start = prev = t;
-            var dt = Math.min((t - prev) / 1000, 0.05);
-            prev = t;
-            if (t >= next && t - start < 4500) {
-                var x = W * (0.15 + Math.random() * 0.7), y = H * (0.15 + Math.random() * 0.35);
-                var c = colors[count++ % colors.length];
-                for (var i = 0; i < 48; i++) {
-                    var a = i / 48 * 6.2832, v = (i % 2 ? 150 : 95) * (0.85 + Math.random() * 0.3);
-                    parts.push({ x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1.4, c: c });
-                }
-                next = t + 550;
-            }
-            g.clearRect(0, 0, W, H);
-            g.lineWidth = 2.2; g.lineCap = 'round';
-            parts = parts.filter(function (q) {
-                q.life -= dt;
-                if (q.life <= 0) return false;
-                q.vx *= 0.97; q.vy = q.vy * 0.97 + 70 * dt;
-                q.x += q.vx * dt; q.y += q.vy * dt;
-                g.globalAlpha = Math.min(1, q.life);
-                g.strokeStyle = q.c;
-                g.beginPath(); g.moveTo(q.x, q.y); g.lineTo(q.x - q.vx * 0.06, q.y - q.vy * 0.06); g.stroke();
-                return true;
-            });
-            if (t - start < 6000) fwRaf = requestAnimationFrame(step); else stopFireworks();
-        });
+    // 年が明けた瞬間の花吹雪(落ちきった分は増やさず消える)
+    function fubuki() {
+        if (!on || reduce) return;
+        for (var i = 0; i < 60; i++) {
+            var f = newFlake(false);
+            f.y = -Math.random() * H * 0.6; f.vy *= 2.5; f.once = true;
+            flakes.push(f);
+        }
     }
 
     // おみくじ(1日1回。結果はこの端末に保存し、同じ日は同じ結果)
@@ -187,6 +158,10 @@
             ['小吉', '身近なところに良い出会いがあります。'], ['吉', '焦らず進めば道が開けます。'],
             ['末吉', '後半にかけて運気が上がります。']];
         var d = new Date(), day = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+        var year = document.createElement('div');
+        year.className = 'xc-year';
+        year.textContent = '令和' + (nyYear - 2018) + '年　' + stem + eto;
+        box.appendChild(year);
         var wrap = document.createElement('div');
         wrap.className = 'xc-omikuji';
         var b = document.createElement('button');
@@ -223,7 +198,7 @@
 
     // クリスマス: 垂れ下がる電飾(100px幅のSVGを横に並べる)
     function buildGarland() {
-        if (ny) { buildLanterns(); return; }
+        if (ny) { buildShimenawa(); return; }
         var SEG = 100, n = Math.ceil(window.innerWidth / SEG) + 1;
         var colors = ['#ff4d4d', '#ffd54a', '#4cd964', '#4da6ff'];
         var ts = [0.13, 0.38, 0.63, 0.88];
@@ -266,13 +241,13 @@
             var diff = forceDone ? 0 : target - now;
             box.classList.toggle('is-done', diff <= 0);
             if (diff <= 0) {
-                label.textContent = ny ? 'あけましておめでとうございます ' + nyYear + '年（' + eto + '年）' : 'Merry Christmas!';
+                label.textContent = ny ? '謹賀新年' : 'Merry Christmas!';
                 time.hidden = true;
                 if (ny && wasDone !== true) {
                     // 開いたまま年越ししたら必ず打ち上げ。開いた時点で年明け後ならタブごとに1回
                     var seen = false;
-                    try { seen = !!sessionStorage.getItem('talk_ch_fireworks'); sessionStorage.setItem('talk_ch_fireworks', '1'); } catch (e) {}
-                    if (wasDone === false || !seen || forceDone) fireworks();
+                    try { seen = !!sessionStorage.getItem('talk_ch_fubuki'); sessionStorage.setItem('talk_ch_fubuki', '1'); } catch (e) {}
+                    if (wasDone === false || !seen || forceDone) fubuki();
                     if (!box.querySelector('.xc-omikuji')) initOmikuji(box);
                     setGreeting();
                 }
@@ -281,7 +256,7 @@
             }
             wasDone = false;
             var s = Math.floor(diff / 1000);
-            label.textContent = ny ? '新年まで' : 'クリスマスまで';
+            label.textContent = ny ? 'お正月まで' : 'クリスマスまで';
             time.hidden = false;
             days.textContent = Math.floor(s / 86400);
             hms.textContent = pad(Math.floor(s % 86400 / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60);
@@ -304,7 +279,7 @@
         cv.hidden = !on;
         btn.classList.toggle('off', !on);
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-        if (on) startSnow(); else { stopSnow(); stopFireworks(); }
+        if (on) startSnow(); else stopSnow();
         setGreeting();
     }
 
@@ -321,7 +296,7 @@
         btn = document.createElement('button');
         btn.type = 'button';
         btn.id = 'season-toggle';
-        btn.innerHTML = ny ? ICON_LANTERN : ICON_TREE;   // 絵文字ではなく、曲線で描いた単色のアイコン
+        btn.innerHTML = ny ? ICON_KAGAMI : ICON_TREE;   // 絵文字ではなく、曲線で描いた単色のアイコン
         btn.title = (ny ? '新年' : 'クリスマス') + '演出 ON/OFF';
         btn.setAttribute('aria-label', (ny ? '新年' : 'クリスマス') + '演出のON/OFF');
 
@@ -332,7 +307,7 @@
 
         // ロビーの特設ページへのリンク(期間中だけ表示。ON/OFFボタンとは無関係)
         var pl = document.getElementById('season-link');
-        if (pl && season === 'xmas' && (fm || (v0 >= PAGE_START && v0 <= PAGE_END))) pl.hidden = false;
+        if (pl && ((fm && season === 'xmas') || (!fm && v0 >= PAGE_START && v0 <= PAGE_END))) pl.hidden = false;
 
         resize();
         buildGarland();
@@ -351,7 +326,7 @@
         });
         // 別タブを見ている間は止める
         document.addEventListener('visibilitychange', function () {
-            if (document.hidden) { stopSnow(); stopFireworks(); } else if (on) startSnow();
+            if (document.hidden) stopSnow(); else if (on) startSnow();
         });
     }
 
