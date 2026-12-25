@@ -547,17 +547,16 @@
             column-gap: 32px;
             align-items: start;
             grid-template-areas:
-                "hero     side"
-                "fav      side"
-                "category side"
-                "extra    side";
+                "hero     popular"
+                "fav      fav"
+                "category admin"
+                "extra    extra";
         }
         .lobby-hero     { grid-area: hero; }
-        .lobby-side     { grid-area: side; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-        .panel-popular  { min-width: 0; }
+        .panel-popular  { grid-area: popular; }
         .panel-fav      { grid-area: fav; min-width: 0; }
         .panel-category { grid-area: category; }
-        .panel-admin    { min-width: 0; }
+        .panel-admin    { grid-area: admin; }
         .lobby-extra    { grid-area: extra; }
 
         /* 右サイドバー内のパネルは中央エリアと罫線の見た目を合わせつつ、
@@ -1539,31 +1538,6 @@
                             </div>
                         </div>
 
-                        <div class="lobby-side">
-                            <section class="glass-panel" id="ranking-panel">
-                                <details>
-                                    <summary class="panel-title">🏆 ランキング</summary>
-                                    <div class="rr-tabs" role="group" aria-label="ランキング種類">
-                                        <button type="button" data-ranking-mode="replies" aria-pressed="true">レス数</button>
-                                        <button type="button" data-ranking-mode="games" aria-pressed="false">ゲーム</button>
-                                    </div>
-                                    <div class="rr-tabs rr-periods" role="group" aria-label="集計期間">
-                                        <button type="button" data-period="all" aria-pressed="true">全期間</button>
-                                        <button type="button" data-period="week" aria-pressed="false">週間</button>
-                                        <button type="button" data-period="month" aria-pressed="false">月間</button>
-                                    </div>
-                                    <select id="ranking-game" aria-label="ゲームを選択" hidden>
-                                        <option value="othello">オセロ</option>
-                                        <option value="chess">チェス</option>
-                                        <option value="shogi">将棋</option>
-                                        <option value="tetris">テトリス</option>
-                                        <option value="breakout">ブロック崩し</option>
-                                    </select>
-                                    <p id="ranking-status" role="status"></p>
-                                    <ol id="ranking-list"></ol>
-                                    <p id="ranking-me"></p>
-                                </details>
-                            </section>
                         <!-- 2. 人気スレ -->
                         <div class="glass-panel panel-popular">
                             <h2 class="panel-title">人気スレ</h2>
@@ -1583,14 +1557,6 @@
                                 {% endfor %}
                             </ul>
                             <a class="popular-more" href="{{ url_for('index') }}?tab=threads">もっと見る</a>
-                        </div>
-
-                        <!-- 4. 管理者の一言 -->
-                        <div class="glass-panel panel-admin">
-                            <h2 class="panel-title">管理者の一言</h2>
-                            <div class="admin-box">{{ admin_message }}</div>
-                        </div>
-
                         </div>
 
                         <!-- 2.5 お気に入りスレ（横スクロールのウィジェット） -->
@@ -1646,6 +1612,12 @@
                                 </li>
                                 {% endfor %}
                             </ul>
+                        </div>
+
+                        <!-- 4. 管理者の一言 -->
+                        <div class="glass-panel panel-admin">
+                            <h2 class="panel-title">管理者の一言</h2>
+                            <div class="admin-box">{{ admin_message }}</div>
                         </div>
 
                         <!-- 5. その他（管理者専用フォーム）：並び順の指定対象外のため常に最後にまとめて表示 -->
@@ -2007,7 +1979,7 @@
                                     </a>
                                 </li>
                                 <li>
-                                    <button type="button" class="game-card-item" data-open-ranking>
+                                    <button type="button" class="game-card-item" id="reply-ranking-open">
                                         <div class="game-card-icon">🏆</div>
                                         <div class="game-card-text">
                                             <div class="game-card-title">ランキングを見る</div>
@@ -2998,101 +2970,37 @@
 })();
 </script>
 {% endif %}
+<dialog id="reply-ranking-dialog" aria-labelledby="reply-ranking-title">
+    <div class="rr-header"><h2 id="reply-ranking-title">レス数ランキング</h2>
+        <button type="button" id="reply-ranking-close" aria-label="閉じる">✕</button></div>
+    <div class="rr-tabs" role="group" aria-label="集計期間">
+        <button type="button" data-period="all" aria-pressed="true">全期間</button>
+        <button type="button" data-period="week" aria-pressed="false">週間</button>
+        <button type="button" data-period="month" aria-pressed="false">月間</button>
+    </div>
+    <p id="reply-ranking-status" role="status"></p>
+    <ol id="reply-ranking-list"></ol>
+    <p id="reply-ranking-me"></p>
+    <a href="{{ url_for('rankings') }}">ゲームランキングを見る</a>
+</dialog>
 <style>
-#ranking-panel summary { cursor:pointer; }
-#ranking-panel .rr-tabs { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
-#ranking-panel [hidden] { display:none !important; }
-#ranking-panel button, #ranking-game { color:inherit; background:transparent; border:1px solid var(--border);
-    border-radius:8px; padding:6px 9px; cursor:pointer; }
-#ranking-panel button[aria-pressed="true"] { background:var(--primary-soft); font-weight:700; }
-#ranking-list { list-style:none; padding:0; margin:8px 0; }
-#ranking-panel .rr-row { display:flex; align-items:center; gap:6px; padding:7px 0;
-    border-bottom:1px solid rgba(128,128,128,.25); font-size:13px; }
-#ranking-panel .rr-row img { width:28px; height:28px; object-fit:cover; border-radius:50%; }
-#ranking-panel .rr-name { flex:1; min-width:0; overflow-wrap:anywhere; }
-#ranking-panel .rr-rank { min-width:2.5em; font-weight:bold; }
+#reply-ranking-open { width:100%; text-align:left; color:inherit; font:inherit; cursor:pointer; }
+#reply-ranking-dialog { width:min(560px, 92vw); max-height:85dvh; overflow:auto;
+    box-sizing:border-box; color:var(--text); background:var(--panel-bg, #202630);
+    border:1px solid var(--border-color, #566071); border-radius:12px; padding:16px; }
+#reply-ranking-dialog::backdrop { background:rgba(0,0,0,.55); }
+.rr-header, .rr-tabs, .rr-row { display:flex; align-items:center; gap:10px; }
+.rr-header { justify-content:space-between; }
+.rr-tabs button, #reply-ranking-close { cursor:pointer; color:inherit; background:transparent;
+    border:1px solid currentColor; border-radius:8px; padding:7px 12px; }
+.rr-tabs button[aria-pressed="true"] { font-weight:bold; background:rgba(128,128,128,.25); }
+#reply-ranking-list { list-style:none; padding:0; }
+.rr-row { padding:8px 0; border-bottom:1px solid rgba(128,128,128,.3); }
+.rr-row img { width:32px; height:32px; border-radius:50%; object-fit:cover; }
+.rr-name { flex:1; min-width:0; overflow-wrap:anywhere; }
+.rr-rank { min-width:3em; font-weight:bold; }
+@media(max-width:480px) { #reply-ranking-dialog { padding:12px; } .rr-row { gap:6px; } }
 </style>
-<script>
-(() => {
-    const panel = document.getElementById('ranking-panel');
-    const list = document.getElementById('ranking-list');
-    const status = document.getElementById('ranking-status');
-    const me = document.getElementById('ranking-me');
-    const games = document.getElementById('ranking-game');
-    if (!panel) return;
-    let mode = 'replies', period = 'all', sequence = 0, controller;
-    const tabs = [...panel.querySelectorAll('[data-ranking-mode]')];
-    const periods = [...panel.querySelectorAll('[data-period]')];
-    function row(name, rank, value, icon) {
-        const li = document.createElement('li');
-        li.className = 'rr-row';
-        const number = document.createElement('span');
-        number.className = 'rr-rank';
-        number.textContent = ({1:'🥇', 2:'🥈', 3:'🥉'})[rank] || rank + '位';
-        li.append(number);
-        if (icon) {
-            try {
-                const url = new URL(icon, location.origin);
-                if (url.protocol === 'https:' || url.origin === location.origin) {
-                    const image = document.createElement('img');
-                    image.src = url.href; image.alt = ''; image.loading = 'lazy'; li.append(image);
-                }
-            } catch (_) {}
-        }
-        const label = document.createElement('span');
-        label.className = 'rr-name'; label.textContent = name;
-        const score = document.createElement('span'); score.textContent = value;
-        li.append(label, score);
-        return li;
-    }
-    async function load() {
-        const current = ++sequence;
-        if (controller) controller.abort();
-        controller = new AbortController();
-        tabs.forEach(t => t.setAttribute('aria-pressed', String(t.dataset.rankingMode === mode)));
-        periods.forEach(t => t.setAttribute('aria-pressed', String(t.dataset.period === period)));
-        panel.querySelector('.rr-periods').hidden = mode !== 'replies';
-        games.hidden = mode !== 'games';
-        list.replaceChildren(); me.textContent = ''; status.textContent = '読み込み中…';
-        try {
-            const endpoint = mode === 'replies' ? '/api/reply-ranking?period=' + encodeURIComponent(period)
-                : '/api/game-rankings';
-            const response = await fetch(endpoint, {signal: controller.signal, cache: 'no-store'});
-            if (!response.ok) throw new Error('request failed');
-            const data = await response.json();
-            if (current !== sequence) return;
-            if (!data.success) throw new Error('invalid response');
-            let rows;
-            if (mode === 'replies') {
-                rows = data.items.map(p => row(p.username, p.rank, p.reply_count + 'レス', p.icon_path));
-                if (data.me) me.textContent = '自分の順位 ' + data.me.rank + '位 · ' + data.me.reply_count + 'レス';
-            } else {
-                const key = games.value;
-                rows = (data.games[key] || []).map((p, i) => row(p.display_name, i + 1,
-                    key === 'tetris' || key === 'breakout' ? p.best_score + '点' : p.rating + ' pt', p.icon_path));
-            }
-            list.replaceChildren(...rows);
-            status.textContent = rows.length ? '' : 'まだ記録がありません。';
-        } catch (err) {
-            if (current === sequence && err.name !== 'AbortError')
-                status.textContent = 'ランキングを取得できませんでした。';
-        }
-    }
-    tabs.forEach(t => t.addEventListener('click', () => { mode = t.dataset.rankingMode; load(); }));
-    periods.forEach(t => t.addEventListener('click', () => { period = t.dataset.period; load(); }));
-    games.addEventListener('change', load);
-    // Fetch only when the ranking panel is opened.
-    const details = panel.querySelector('details');
-    details.addEventListener('toggle', () => { if (details.open) load(); });
-    document.querySelectorAll('[data-open-ranking]').forEach(button => button.addEventListener('click', () => {
-        switchTab('lobby-tab', document.querySelector('.side-nav-item[data-tab="lobby-tab"]'));
-        mode = 'games';
-        details.open = true;
-        load();
-        panel.scrollIntoView({behavior:'smooth', block:'start'});
-    }));
-})();
-
-</script>
+<script src="{{ url_for('static', path='reply_ranking.js') }}"></script>
 </body>
 </html>
