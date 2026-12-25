@@ -4144,9 +4144,50 @@ async def roles(request: Request):
 
 # Ranking results are cached briefly per period and authenticated identity.
 from collections import OrderedDict as _RankCache
-import reply_ranking
 _rank_cache = _RankCache()
 _rank_lock = asyncio.Lock()
+
+
+def _profile_lifetime_sql(public_id=None):
+    """Build the same lifetime counts shown on profile pages."""
+    sql = """
+    WITH counts AS (
+      SELECT poster_public_id AS poster, COUNT(*) AS n
+      FROM replies
+      WHERE poster_public_id IS NOT NULL AND TRIM(poster_public_id) <> ''
+      GROUP BY poster_public_id
+    ), ranked AS (
+      SELECT poster, n, RANK() OVER (ORDER BY n DESC) AS position
+      FROM counts
+    )
+    SELECT ranked.poster, ranked.n, ranked.position, u.username, u.icon_path
+    FROM ranked LEFT JOIN users u ON u.public_id = ranked.poster
+    WHERE ranked.poster IN (
+      SELECT poster FROM ranked
+      ORDER BY position, poster LIMIT 100
+    )
+    """
+    params = []
+    if public_id:
+        sql += " OR ranked.poster = ?"
+        params.append(public_id)
+    sql += " ORDER BY ranked.position, ranked.poster"
+    return sql, params
+
+
+def _profile_rank_row(row):
+    return {
+        "rank": row["position"],
+        "username": row["username"] or "退会済みユーザー",
+        "icon_path": row["icon_path"] or "",
+        "reply_count": row["n"],
+        "profile_url": "/profile/" + quote(str(row["poster"]), safe="") if row["username"] else None,
+    }
+
+
+async def _fetch_profile_lifetime_rows(public_id=None):
+    sql, params = _profile_lifetime_sql(public_id)
+    return await execute_query(sql, params)
 
 
 @app.get('/api/reply-ranking')
@@ -4165,9 +4206,9 @@ async def reply_ranking_api(request: Request):
         now = time.monotonic()
         hit = _rank_cache.get(base)
         if not hit or now - hit[0] >= 15:
-            ranked_rows = await reply_ranking.fetch_profile_lifetime_rows(execute_query)
-            items = [reply_ranking.public_row(r) for r in ranked_rows[:100]]
-            identities = {r['poster']: reply_ranking.public_row(r) for r in ranked_rows[:100]}
+            ranked_rows = await _fetch_profile_lifetime_rows()
+            items = [_profile_rank_row(r) for r in ranked_rows[:100]]
+            identities = {r['poster']: _profile_rank_row(r) for r in ranked_rows[:100]}
             result = {'items': items, '_identities': identities}
             _rank_cache[base] = (now, result)
         else:
@@ -4177,9 +4218,9 @@ async def reply_ranking_api(request: Request):
             key = (*base, public_id)
             personal = _rank_cache.get(key)
             if not personal or now - personal[0] >= 15:
-                personal_rows = await reply_ranking.fetch_profile_lifetime_rows(execute_query, public_id)
+                personal_rows = await _fetch_profile_lifetime_rows(public_id)
                 personal_row = next((r for r in personal_rows if r['poster'] == public_id), None)
-                personal = (now, reply_ranking.public_row(personal_row) if personal_row else None)
+                personal = (now, _profile_rank_row(personal_row) if personal_row else None)
                 _rank_cache[key] = personal
             me = personal[1]
         while len(_rank_cache) > 256:
