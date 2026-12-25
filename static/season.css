@@ -103,6 +103,17 @@ html.season.ny .lobby-hero {
     border-image: repeating-linear-gradient(135deg, #C62828 0 10px, #F5C542 10px 20px) 4;
 }
 html.ny #season-garland { height: 62px; }
+@media (max-width: 560px) { html.ny #season-garland { height: 42px; } }
+#season-fireworks { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 92; pointer-events: none; }
+.xc-omikuji { display: none; }
+html.season.ny .xc-omikuji { display: block; margin-top: 8px; }
+.xc-omikuji button {
+    padding: 8px 18px; border-radius: 999px; border: 1px solid #C9971C;
+    background: var(--season-red); color: #fff; font-weight: 700; cursor: pointer;
+    font-size: calc(14px * var(--fs-scale, 1));
+}
+.xc-omikuji button[hidden] { display: none; }
+.xc-omikuji p { margin: 0; max-width: 18em; font-weight: 700; color: var(--text); font-size: calc(14px * var(--fs-scale, 1)); }
 #season-garland .xl { transform-origin: 60px 6.5px; animation: season-sway 3.6s ease-in-out infinite; }
 #season-garland .xl.b { animation-delay: -1.8s; }
 @keyframes season-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
@@ -136,4 +147,4 @@ html.season .season-countdown {
 .season-page-link[hidden] { display: none; }
 
 @media (prefers-reduced-motion: reduce) { #season-garland .xb, #season-garland .xl { animation: none; } }
-@media print { #season-garland, #season-snow, #season-toggle { display: none !important; } }
+@media print { #season-garland, #season-snow, #season-toggle, #season-fireworks { display: none !important; } }
