@@ -4270,7 +4270,8 @@ async def game_rankings_api():
             data = await _game_rankings()
             games = {}
             for game in ('othello', 'chess', 'shogi', 'tetris', 'breakout'):
-                fields = ('display_name', 'icon_path', 'rating', 'best_score')
+                fields = ('display_name', 'icon_path', 'rating', 'best_score',
+                          'wins', 'losses', 'draws', 'best_level')
                 games[game] = [
                     {**{k: row.get(k) for k in fields if k in row},
                      'profile_url': '/profile/' + quote(str(row['public_id']), safe='')
@@ -4283,7 +4284,7 @@ async def game_rankings_api():
 
 @app.get('/rankings')
 async def rankings(request: Request):
-    return templates.TemplateResponse(request, 'rankings.html', await _game_rankings())
+    return RedirectResponse('/?tab=rankings', status_code=302)
 
 
 @app.get('/profile/edit')
@@ -12145,4 +12146,3 @@ if __name__ == '__main__':
         access_log=False,               # アクセスログ出力を止める(botのアクセスが多いとCPUとjournaldを圧迫する)
         log_level="warning",            # WebSocketの接続・切断などの情報ログを止める(警告・エラーとprintは残る)
     )
-
