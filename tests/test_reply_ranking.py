@@ -351,7 +351,7 @@ class RankingTests(unittest.TestCase):
         app = (ROOT / "app.py").read_text(encoding="utf-8")
         self.assertIn("@app.get('/api/game-rankings')", app)
         self.assertIn("@app.get('/rankings')", app)
-        self.assertIn("profile_lifetime_sql", app)
+        self.assertIn("fetch_profile_lifetime_rows", app)
 
     def test_api_limit_and_own_rank(self):
         self.db.executemany("INSERT INTO replies VALUES (?, 10, ?, ?, '2026-12-21 00:00:00', 'ok')",
