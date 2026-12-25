@@ -1979,14 +1979,14 @@
                                     </a>
                                 </li>
                                 <li>
-                                    <button type="button" class="game-card-item" id="reply-ranking-open">
+                                    <a class="game-card-item" href="{{ url_for('rankings') }}" target="_blank">
                                         <div class="game-card-icon">🏆</div>
                                         <div class="game-card-text">
                                             <div class="game-card-title">ランキングを見る</div>
-                                            <div class="game-card-desc">レス数ランキング・ゲームランキング</div>
+                                            <div class="game-card-desc">オセロ・チェス・将棋のレーティング順位</div>
                                         </div>
                                         <div class="game-card-chevron">›</div>
-                                    </button>
+                                    </a>
                                 </li>
                                <li>
                                     <a class="game-card-item" href="/casino">
@@ -2970,37 +2970,5 @@
 })();
 </script>
 {% endif %}
-<dialog id="reply-ranking-dialog" aria-labelledby="reply-ranking-title">
-    <div class="rr-header"><h2 id="reply-ranking-title">レス数ランキング</h2>
-        <button type="button" id="reply-ranking-close" aria-label="閉じる">✕</button></div>
-    <div class="rr-tabs" role="group" aria-label="集計期間">
-        <button type="button" data-period="all" aria-pressed="true">全期間</button>
-        <button type="button" data-period="week" aria-pressed="false">週間</button>
-        <button type="button" data-period="month" aria-pressed="false">月間</button>
-    </div>
-    <p id="reply-ranking-status" role="status"></p>
-    <ol id="reply-ranking-list"></ol>
-    <p id="reply-ranking-me"></p>
-    <a href="{{ url_for('rankings') }}">ゲームランキングを見る</a>
-</dialog>
-<style>
-#reply-ranking-open { width:100%; text-align:left; color:inherit; font:inherit; cursor:pointer; }
-#reply-ranking-dialog { width:min(560px, 92vw); max-height:85dvh; overflow:auto;
-    box-sizing:border-box; color:var(--text); background:var(--panel-bg, #202630);
-    border:1px solid var(--border-color, #566071); border-radius:12px; padding:16px; }
-#reply-ranking-dialog::backdrop { background:rgba(0,0,0,.55); }
-.rr-header, .rr-tabs, .rr-row { display:flex; align-items:center; gap:10px; }
-.rr-header { justify-content:space-between; }
-.rr-tabs button, #reply-ranking-close { cursor:pointer; color:inherit; background:transparent;
-    border:1px solid currentColor; border-radius:8px; padding:7px 12px; }
-.rr-tabs button[aria-pressed="true"] { font-weight:bold; background:rgba(128,128,128,.25); }
-#reply-ranking-list { list-style:none; padding:0; }
-.rr-row { padding:8px 0; border-bottom:1px solid rgba(128,128,128,.3); }
-.rr-row img { width:32px; height:32px; border-radius:50%; object-fit:cover; }
-.rr-name { flex:1; min-width:0; overflow-wrap:anywhere; }
-.rr-rank { min-width:3em; font-weight:bold; }
-@media(max-width:480px) { #reply-ranking-dialog { padding:12px; } .rr-row { gap:6px; } }
-</style>
-<script src="{{ url_for('static', path='reply_ranking.js') }}"></script>
 </body>
 </html>
