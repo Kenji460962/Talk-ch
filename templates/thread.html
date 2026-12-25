@@ -1656,26 +1656,8 @@
                     const replies = Array.isArray(data.replies) ? data.replies : [];
 
                     if (replies.length > 0) {
-                        // 先頭に追加するための要素を先に生成
-                        const newElements = [];
-                        for (const reply of replies) {
-                            if (document.querySelector(`[data-reply-id="${reply.id}"]`)) continue;
-
-                            appendReply(reply);
-
-                            // appendReplyは末尾へ追加するので、追加した要素を取得して移動する
-                            const el = container.querySelector(`[data-reply-id="${reply.id}"]`);
-                            if (el) newElements.push(el);
-                        }
-
-                        const firstPost = container.querySelector('.post-item');
-
-                        if (firstPost && newElements.length) {
-                            // repliesは古い→新しい順なので、この順番のまま先頭へ挿入
-                            const frag = document.createDocumentFragment();
-                            newElements.forEach(el => frag.appendChild(el));
-                            container.insertBefore(frag, firstPost);
-                        }
+                        // appendReply はレスID順の正しい位置(=先頭側)へ挿入するので、並べ替えは不要
+                        for (const reply of replies) appendReply(reply);
 
                         // 次回は今回追加した中で最も古いレスを基準にする
                         const oldestReply = replies[0];
