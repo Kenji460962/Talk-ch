@@ -6,59 +6,62 @@
 <title>ランキング</title>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script>
-try { if (localStorage.getItem('talk_ch_theme') === 'light') document.documentElement.setAttribute('data-theme', 'light'); } catch (e) {}
+try {
+    if (localStorage.getItem('talk_ch_theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+    var fs = parseFloat(localStorage.getItem('talk_ch_font_scale'));
+    if (fs >= 0.7 && fs <= 1.6) document.documentElement.style.setProperty('--fs-scale', fs);
+} catch (e) {}
 </script>
 <style>
-:root {
-    --bg-color:#0f172a; --panel-bg:#1e293b; --border-color:#334155;
-    --text-main:#f8fafc; --text-muted:#94a3b8; --accent-color:#38bdf8; --on-accent:#0f172a;
-    --gold:#facc15; --silver:#cbd5e1; --bronze:#f59e0b;
-}
-html[data-theme="light"] {
-    --bg-color:#dfe0dc; --panel-bg:#eeece6; --border-color:#c7c5bd;
-    --text-main:#0f172a; --text-muted:#475569; --accent-color:#0369a1; --on-accent:#fff;
-    --gold:#854d0e; --silver:#475569; --bronze:#9a3412;
-}
+:root { --bg:#F6F8FA; --card-bg:#fff; --card-border:#E5E7EB; --text:#111827; --text-muted:#475569; --primary:#2563EB; --primary-soft:#EFF4FE;
+    --gold:#854d0e; --silver:#475569; --bronze:#9a3412; --bg-image:url("{{ url_for('static', path='IMG_0565.png') }}"); --halo:0 0 2px #fff, 0 0 2px #fff; }
+html[data-theme="dark"] { --bg:#0F1115; --card-bg:#16181D; --card-border:#2A2D34; --text:#E5E7EB; --text-muted:#CBD5E1; --primary:#5B93F5; --primary-soft:rgba(91,147,245,.12);
+    --gold:#facc15; --silver:#cbd5e1; --bronze:#f59e0b; --bg-image:url("{{ url_for('static', path='IMG_0566.png') }}"); --halo:0 0 3px #0F1115, 0 0 8px #0F1115; }
 * { box-sizing:border-box; }
-body { margin:0; background:var(--bg-color); color:var(--text-main); font-family:'Inter',sans-serif; }
-svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
-a { color:var(--accent-color); }
-a:focus-visible, button:focus-visible { outline:2px solid var(--accent-color); outline-offset:2px; }
-
-.top { position:sticky; top:0; z-index:10; background:var(--panel-bg); border-bottom:1px solid var(--border-color); }
-.wrap { max-width:720px; margin:0 auto; padding:0 12px; }
-.header-row { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:52px; }
-h1 { margin:0; font-size:17px; }
-.header-actions { display:flex; align-items:center; gap:4px; font-size:13px; }
-.header-actions a { color:var(--text-muted); text-decoration:none; padding:12px 8px; }
-.theme-btn { width:40px; height:40px; display:grid; place-items:center; background:none; border:0; color:var(--text-main); cursor:pointer; }
-.theme-btn .sun, html[data-theme="light"] .theme-btn .moon { display:none; }
-html[data-theme="light"] .theme-btn .sun { display:block; }
-
-.tab-bar { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; padding-bottom:10px; }
-.tab-btn { display:flex; flex-direction:column; align-items:center; gap:4px; padding:8px 0; border:1px solid var(--border-color); border-radius:10px; background:var(--bg-color); color:var(--text-main); font:600 11px/1.4 'Inter',sans-serif; white-space:nowrap; cursor:pointer; }
-.tab-btn[aria-selected="true"] { background:var(--accent-color); border-color:var(--accent-color); color:var(--on-accent); }
-
-main { padding-top:16px; padding-bottom:32px; }
-.panel-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
-h2 { margin:0; font-size:15px; }
-.play { padding:9px 16px; border:1px solid var(--accent-color); border-radius:999px; font-size:13px; font-weight:600; text-decoration:none; }
-
-.list { list-style:none; margin:0; padding:0; background:var(--panel-bg); border:1px solid var(--border-color); border-radius:12px; overflow:hidden; }
-.row { display:flex; align-items:center; gap:12px; padding:11px 14px; border-top:1px solid var(--border-color); }
-.row:first-child { border-top:0; }
-.rank { width:30px; height:30px; flex:none; display:grid; place-items:center; font-weight:700; font-variant-numeric:tabular-nums; color:var(--text-muted); }
+body { margin:0; min-height:100vh; background:var(--bg); color:var(--text); font-family:'Inter',"Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif; font-size:calc(16px * var(--fs-scale,1)); line-height:1.65; }
+body::before { content:""; position:fixed; inset:0; background:var(--bg-image) center/cover no-repeat; z-index:-1; }
+svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+a:focus-visible, button:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+button { font-family:inherit; cursor:pointer; }
+.shell { display:flex; align-items:flex-start; }
+.sidebar { flex:0 0 240px; position:sticky; top:0; height:100vh; padding:18px 14px; border-right:1px solid var(--card-border); text-shadow:var(--halo); }
+.brand { display:block; font-weight:800; font-size:1.3em; color:inherit; text-decoration:none; padding:0 16px 16px; }
+.side-nav { display:flex; flex-direction:column; gap:4px; }
+.side-nav a { display:flex; align-items:center; gap:14px; padding:10px 16px; border-radius:999px; color:var(--text-muted); font-weight:600; font-size:.96em; text-decoration:none; }
+.side-nav a[aria-current] { background:var(--primary-soft); color:var(--primary); font-weight:700; }
+main { flex:1; min-width:0; max-width:760px; margin:0 auto; padding:24px 20px 48px; text-shadow:var(--halo); }
+h1 { margin:0 0 6px; font-size:1.8em; font-weight:800; }
+.modes { display:flex; gap:20px; border-bottom:1px solid var(--card-border); margin-bottom:14px; }
+.modes button { background:none; border:0; border-bottom:3px solid transparent; padding:10px 2px; color:var(--text-muted); font-weight:700; font-size:.9em; text-shadow:inherit; }
+.modes button[aria-pressed="true"] { color:var(--primary); border-bottom-color:var(--primary); }
+.tab-bar { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin-bottom:16px; }
+.tab-btn { display:flex; flex-direction:column; align-items:center; gap:4px; padding:8px 0; border:1px solid var(--card-border); border-radius:6px; background:var(--card-bg); color:var(--text); font-size:11px; font-weight:600; white-space:nowrap; text-shadow:none; }
+.tab-btn[aria-selected="true"] { border-color:var(--primary); background:var(--primary); color:var(--card-bg); }
+.panel-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+h2 { margin:0; font-size:1em; }
+.play { padding:5px 16px; border:1px solid var(--primary); border-radius:4px; background:var(--card-bg); color:var(--primary); font-size:.82em; font-weight:700; text-decoration:none; text-shadow:none; }
+.list { list-style:none; margin:8px 0; padding:0; }
+.row { display:flex; align-items:center; gap:10px; padding:10px 0; border-bottom:1px solid var(--card-border); }
+.rank { width:30px; height:30px; flex:none; display:grid; place-items:center; font-weight:700; font-size:.85em; color:var(--text-muted); }
 .rank-1 .rank, .rank-2 .rank, .rank-3 .rank { border:2px solid currentColor; border-radius:50%; }
-.rank-1 .rank { color:var(--gold); }
-.rank-2 .rank { color:var(--silver); }
-.rank-3 .rank { color:var(--bronze); }
+.rank-1 .rank { color:var(--gold); } .rank-2 .rank { color:var(--silver); } .rank-3 .rank { color:var(--bronze); }
+.row img { width:34px; height:34px; border-radius:50%; object-fit:cover; flex:none; }
 .who { flex:1; min-width:0; }
-.name { display:block; font-weight:600; font-size:14px; overflow-wrap:anywhere; }
-.name a { color:inherit; text-decoration:underline; text-decoration-color:var(--border-color); text-underline-offset:3px; }
-.sub { display:block; margin-top:2px; color:var(--text-muted); font-size:12px; }
-.score { text-align:right; font-weight:700; font-size:18px; font-variant-numeric:tabular-nums; }
-.score small { display:block; color:var(--text-muted); font-size:11px; font-weight:500; }
-.empty { text-align:center; color:var(--text-muted); padding:32px 0; font-size:13px; }
+.name { display:block; font-weight:600; font-size:.9em; overflow-wrap:anywhere; }
+.name a { color:inherit; }
+.sub { display:block; color:var(--text-muted); font-size:.75em; }
+.score { text-align:right; font-weight:700; font-variant-numeric:tabular-nums; }
+.score small { display:block; color:var(--text-muted); font-size:.65em; font-weight:500; }
+.empty { text-align:center; color:var(--text-muted); padding:32px 0; font-size:.85em; }
+[hidden] { display:none !important; }
+@media (max-width:900px) {
+    .shell { display:block; }
+    .sidebar { position:static; height:auto; padding:8px 14px; border-right:0; border-bottom:1px solid var(--card-border); }
+    .brand { display:none; }
+    .side-nav { flex-direction:row; justify-content:space-between; gap:0; }
+    .side-nav a { flex-direction:column; gap:2px; padding:4px 10px; font-size:11px; border-radius:6px; }
+    main { padding:16px 14px 40px; }
+}
 </style>
 </head>
 <body>
@@ -78,6 +81,7 @@ h2 { margin:0; font-size:15px; }
         {% for p in rows %}
         <li class="row rank-{{ loop.index }}">
             <span class="rank">{{ loop.index }}</span>
+            {% if p.icon_path %}<img src="{{ p.icon_path }}" alt="" loading="lazy">{% endif %}
             <span class="who">
                 <span class="name">{{ player(p) }}</span>
                 {% if is_score %}
@@ -97,18 +101,18 @@ h2 { margin:0; font-size:15px; }
 </section>
 {% endmacro %}
 
-<header class="top">
-    <div class="wrap">
-        <div class="header-row">
-            <h1>ランキング</h1>
-            <div class="header-actions">
-                <button type="button" id="theme-toggle-btn" class="theme-btn" aria-label="明るい表示と暗い表示を切り替える">
-                    <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5C18.9 15 17.7 15.3 16.5 15.3C11.9 15.3 8.7 12.1 8.7 7.5C8.7 6.3 9 5.1 9.5 4C6.2 5.3 4 8.4 4 12C4 16.7 7.8 20.5 12.5 20.5C15.9 20.5 18.7 18.1 20 14.5Z"/></svg>
-                    <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19"/></svg>
-                </button>
-                <a href="/">掲示板に戻る</a>
-            </div>
-        </div>
+<div class="shell">
+<aside class="sidebar">
+    <a class="brand" href="/">talk-ch</a>
+    <nav class="side-nav" aria-label="メニュー"><a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5M5.5 10v10h5v-6h3v6h5V10"/></svg>ロビー</a><a href="/?tab=threads"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>スレ一覧</a><a href="/?tab=games"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3ZM6 12h4M8 10v4M15 13h.01M18 11h.01"/></svg>ゲーム</a><a href="/rankings" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0ZM7 6H4v2a4 4 0 0 0 4 4M17 6h3v2a4 4 0 0 1-4 4"/></svg>ランキング</a></nav>
+</aside>
+<main>
+    <h1>ランキング</h1>
+    <div class="modes" role="group" aria-label="ランキング種類">
+        <button type="button" data-mode="games" aria-pressed="true">ゲームランキング</button>
+        <button type="button" data-mode="replies" aria-pressed="false">レス数ランキング</button>
+    </div>
+    <div id="games">
         <div class="tab-bar" role="tablist" aria-label="ゲームの種類">
             <button type="button" class="tab-btn" role="tab" id="tab-othello" data-key="othello" aria-selected="true">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="6"/><circle cx="15" cy="15" r="6" fill="currentColor"/></svg>オセロ</button>
@@ -121,16 +125,19 @@ h2 { margin:0; font-size:15px; }
             <button type="button" class="tab-btn" role="tab" id="tab-breakout" data-key="breakout" aria-selected="false">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h8v4H3ZM13 4h8v4h-8ZM8 10h8v4H8ZM7 20h10"/><circle cx="17" cy="17" r="1"/></svg>ブロック崩し</button>
         </div>
-    </div>
-</header>
-
-<main class="wrap">
     {{ panel('othello', 'オセロ', othello_ranking, '/game', false) }}
     {{ panel('chess', 'チェス', chess_ranking, '/chess', false) }}
     {{ panel('shogi', '将棋', shogi_ranking, none, false) }}
     {{ panel('tetris', 'テトリス', tetris_ranking, '/tetris', true) }}
     {{ panel('breakout', 'ブロック崩し', breakout_ranking, '/breakout', true) }}
+    </div>
+    <div id="replies" hidden>
+        <p id="reply-status" class="empty" role="status"></p>
+        <ol id="reply-list" class="list"></ol>
+        <p id="reply-me"></p>
+    </div>
 </main>
+</div>
 
 <script>
 (function () {
@@ -147,17 +154,55 @@ h2 { margin:0; font-size:15px; }
         t.addEventListener('click', function () {
             history.replaceState(null, '', '#' + t.dataset.key);
             select(t.dataset.key);
-            window.scrollTo(0, 0);
-        });
+                    });
     });
     window.addEventListener('hashchange', function () { select(location.hash.slice(1)); });
     select(location.hash.slice(1));
 
-    document.getElementById('theme-toggle-btn').addEventListener('click', function () {
-        var root = document.documentElement;
-        var toLight = root.getAttribute('data-theme') !== 'light';
-        if (toLight) root.setAttribute('data-theme', 'light'); else root.removeAttribute('data-theme');
-        try { localStorage.setItem('talk_ch_theme', toLight ? 'light' : 'dark'); } catch (e) {}
+    function el(tag, cls, text) {
+        var e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    }
+    var loaded = false;
+    function loadReplies() {
+        var status = document.getElementById('reply-status');
+        status.hidden = false;
+        status.textContent = '読み込み中…';
+        loaded = true;
+        fetch('/api/reply-ranking', { cache: 'no-store' })
+            .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+            .then(function (d) {
+                if (!d.success) throw new Error();
+                document.getElementById('reply-list').replaceChildren.apply(document.getElementById('reply-list'), d.items.map(function (p) {
+                    var li = el('li', 'row rank-' + p.rank), who = el('span', 'who'), name = el('span', 'name');
+                    li.append(el('span', 'rank', p.rank));
+                    if (p.icon_path) { var img = el('img'); img.src = p.icon_path; img.alt = ''; li.append(img); }
+                    if (p.profile_url && p.profile_url.indexOf('/profile/') === 0) {
+                        var a = el('a', '', p.username); a.href = p.profile_url; name.append(a);
+                    } else name.textContent = p.username;
+                    who.append(name);
+                    var score = el('span', 'score', p.reply_count);
+                    score.append(el('small', '', 'レス'));
+                    li.append(who, score);
+                    return li;
+                }));
+                status.textContent = 'まだ記録がありません。';
+                status.hidden = d.items.length > 0;
+                if (d.me) document.getElementById('reply-me').textContent = '自分の順位は' + d.me.rank + '位(' + d.me.reply_count + 'レス)';
+            })
+            .catch(function () { loaded = false; status.textContent = 'ランキングを取得できませんでした。もう一度「レス数ランキング」を押してください。'; });
+    }
+    var modes = document.querySelectorAll('[data-mode]');
+    modes.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var mode = btn.dataset.mode;
+            modes.forEach(function (b) { b.setAttribute('aria-pressed', b === btn); });
+            document.getElementById('games').hidden = mode !== 'games';
+            document.getElementById('replies').hidden = mode !== 'replies';
+            if (mode === 'replies' && !loaded) loadReplies();
+        });
     });
 })();
 </script>
