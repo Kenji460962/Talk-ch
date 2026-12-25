@@ -104,6 +104,19 @@ class RankingTests(unittest.TestCase):
         rows = [dict(r) for r in self.db.execute(sql, args)]
         self.assertIn("c", {r["poster"] for r in rows})
 
+    def test_profile_lifetime_query_runner_passes_sql_and_params_separately(self):
+        calls = []
+        async def query(sql, args=()):
+            calls.append((sql, args))
+            return []
+
+        result = immediate(rank.fetch_profile_lifetime_rows(query, "member-1"))
+        expected_sql, expected_args = rank.profile_lifetime_sql("member-1")
+        self.assertEqual(result, [])
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(calls[0][0], str)
+        self.assertEqual(calls[0], (expected_sql, expected_args))
+
     def test_profile_lifetime_limit_and_member_outside_top_100(self):
         self.db.executemany("INSERT INTO replies VALUES (?, 10, ?, ?, '2026-12-21 00:00:00', 'ok')",
                             [(100 + i, f"user{i:03}", f"user{i:03}") for i in range(120)])
@@ -338,7 +351,7 @@ class RankingTests(unittest.TestCase):
         app = (ROOT / "app.py").read_text(encoding="utf-8")
         self.assertIn("@app.get('/api/game-rankings')", app)
         self.assertIn("@app.get('/rankings')", app)
-        self.assertIn("profile_lifetime_sql", app)
+        self.assertIn("fetch_profile_lifetime_rows", app)
 
     def test_api_limit_and_own_rank(self):
         self.db.executemany("INSERT INTO replies VALUES (?, 10, ?, ?, '2026-12-21 00:00:00', 'ok')",
