@@ -4151,36 +4151,40 @@ _rank_lock = asyncio.Lock()
 
 @app.get('/api/reply-ranking')
 async def reply_ranking_api(request: Request):
-    period = request.query_params.get('period', 'all')
-    if period not in ('all', 'week', 'month'):
-        return json_resp({"success": False, "error": "invalid period"}, 400)
+    # The leaderboard mirrors the live total shown on profile pages. Keep
+    # period=all as a compatibility alias for clients from the prior UI.
+    period = request.query_params.get('period')
+    if period not in (None, 'all'):
+        return json_resp({"success": False, "error": "unsupported period"}, 400)
     public_id = None
     if is_member_logged_in(request):
         rows = await execute_query("SELECT public_id FROM users WHERE id = ?", [request.session.get('member_id')])
         public_id = rows[0]['public_id'] if rows else None
-    base = (period, reply_ranking.bounds(period)[0])
+    base = ('profile-total',)
     async with _rank_lock:
         now = time.monotonic()
         hit = _rank_cache.get(base)
-        try:
-            if not hit or now - hit[0] >= 15:
-                result = await reply_ranking.get_ranking(execute_query, period, include_identities=True)
-                _rank_cache[base] = (now, result)
-            else:
-                result = hit[1]
-            me = result['_identities'].get(public_id) if public_id else None
-            if public_id and me is None:
-                key = (*base, public_id)
-                personal = _rank_cache.get(key)
-                if not personal or now - personal[0] >= 15:
-                    personal = (now, (await reply_ranking.get_ranking(execute_query, period, public_id))['me'])
-                    _rank_cache[key] = personal
-                me = personal[1]
-        except RuntimeError:
-            return json_resp({"success": False, "error": "ranking not ready"}, 503)
+        if not hit or now - hit[0] >= 15:
+            ranked_rows = await execute_query(reply_ranking.profile_lifetime_sql())
+            items = [reply_ranking.public_row(r) for r in ranked_rows[:100]]
+            identities = {r['poster']: reply_ranking.public_row(r) for r in ranked_rows[:100]}
+            result = {'items': items, '_identities': identities}
+            _rank_cache[base] = (now, result)
+        else:
+            result = hit[1]
+        me = result['_identities'].get(public_id) if public_id else None
+        if public_id and me is None:
+            key = (*base, public_id)
+            personal = _rank_cache.get(key)
+            if not personal or now - personal[0] >= 15:
+                personal_rows = await execute_query(reply_ranking.profile_lifetime_sql(public_id))
+                personal_row = next((r for r in personal_rows if r['poster'] == public_id), None)
+                personal = (now, reply_ranking.public_row(personal_row) if personal_row else None)
+                _rank_cache[key] = personal
+            me = personal[1]
         while len(_rank_cache) > 256:
             _rank_cache.popitem(last=False)
-        return json_resp({"success": True, "period": period, "items": result['items'], "me": me})
+        return json_resp({"success": True, "period": "all", "items": result['items'], "me": me})
 
 
 

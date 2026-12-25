@@ -2015,11 +2015,6 @@
                                 <button type="button" data-ranking-mode="games" aria-pressed="true">ゲームランキング</button>
                                 <button type="button" data-ranking-mode="replies" aria-pressed="false">レス数ランキング</button>
                             </div>
-                            <div class="rr-tabs rr-periods" role="group" aria-label="集計期間" hidden>
-                                <button type="button" data-period="all" aria-pressed="true">全期間</button>
-                                <button type="button" data-period="week" aria-pressed="false">週間</button>
-                                <button type="button" data-period="month" aria-pressed="false">月間</button>
-                            </div>
                             <label class="ranking-game-label" for="ranking-game">ゲーム</label>
                             <select id="ranking-game" aria-label="ゲームを選択">
                                 <option value="othello">オセロ</option>
@@ -3031,10 +3026,8 @@
     const me = document.getElementById('ranking-me');
     const games = document.getElementById('ranking-game');
     if (!panel) return;
-    let mode = 'games', period = 'all', sequence = 0, controller;
+    let mode = 'games', sequence = 0, controller;
     const tabs = [...panel.querySelectorAll('[data-ranking-mode]')];
-    const periodsBox = panel.querySelector('.rr-periods');
-    const periods = [...panel.querySelectorAll('[data-period]')];
     function row(name, rank, value, icon, profileUrl) {
         const li = document.createElement('li');
         li.className = 'rr-row';
@@ -3076,13 +3069,11 @@
         if (controller) controller.abort();
         controller = new AbortController();
         tabs.forEach(t => t.setAttribute('aria-pressed', String(t.dataset.rankingMode === mode)));
-        periods.forEach(t => t.setAttribute('aria-pressed', String(t.dataset.period === period)));
-        periodsBox.hidden = mode !== 'replies';
         games.hidden = mode !== 'games';
         panel.querySelector('.ranking-game-label').hidden = mode !== 'games';
         list.replaceChildren(); me.textContent = ''; status.textContent = '読み込み中…';
         try {
-            const endpoint = mode === 'replies' ? '/api/reply-ranking?period=' + encodeURIComponent(period)
+            const endpoint = mode === 'replies' ? '/api/reply-ranking'
                 : '/api/game-rankings';
             const response = await fetch(endpoint, {signal: controller.signal, cache: 'no-store'});
             if (!response.ok) throw new Error('request failed');
@@ -3107,7 +3098,6 @@
         }
     }
     tabs.forEach(t => t.addEventListener('click', () => { mode = t.dataset.rankingMode; load(); }));
-    periods.forEach(t => t.addEventListener('click', () => { period = t.dataset.period; load(); }));
     games.addEventListener('change', load);
     const nav = document.querySelector('.side-nav-item[data-tab="rankings-tab"]');
     if (nav) nav.addEventListener('click', () => { mode = 'games'; load(); });

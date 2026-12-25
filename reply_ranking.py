@@ -174,6 +174,38 @@ def ranking_sql(period, now=None):
     return sql, params
 
 
+def profile_lifetime_sql(public_id=None):
+    """Rank users by the same live-reply count shown on their profile.
+
+    This intentionally reads replies directly and does not require a ranking
+    ledger backfill. The optional public_id adds the logged-in user's row even
+    when their rank is outside the first 100 entries.
+    """
+    sql = """
+    WITH counts AS (
+      SELECT poster_public_id AS poster, COUNT(*) AS n
+      FROM replies
+      WHERE poster_public_id IS NOT NULL AND TRIM(poster_public_id) <> ''
+      GROUP BY poster_public_id
+    ), ranked AS (
+      SELECT poster, n, RANK() OVER (ORDER BY n DESC) AS position
+      FROM counts
+    )
+    SELECT ranked.poster, ranked.n, ranked.position, u.username, u.icon_path
+    FROM ranked LEFT JOIN users u ON u.public_id = ranked.poster
+    WHERE ranked.poster IN (
+      SELECT poster FROM ranked
+      ORDER BY position, poster LIMIT 100
+    )
+    """
+    args = []
+    if public_id:
+        sql += " OR ranked.poster = ?"
+        args.append(public_id)
+    sql += " ORDER BY ranked.position, ranked.poster"
+    return sql, args
+
+
 def public_row(row):
     return {"rank": row["position"], "username": row["username"] or "退会済みユーザー",
             "icon_path": row["icon_path"] or "", "reply_count": row["n"],
