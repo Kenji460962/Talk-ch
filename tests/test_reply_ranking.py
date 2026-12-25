@@ -87,6 +87,36 @@ class RankingTests(unittest.TestCase):
         self.db.execute("INSERT INTO replies VALUES (11,10,'d','d','2026-12-21 00:00:00','ok')")
         self.assertEqual(self.rows()[-1]["position"], 2)
 
+    def test_profile_lifetime_ranking_matches_profile_count_and_ties(self):
+        sql, args = rank.profile_lifetime_sql()
+        rows = [dict(r) for r in self.db.execute(sql, args)]
+        by_poster = {r["poster"]: r for r in rows}
+        profile_count = self.db.execute(
+            "SELECT COUNT(*) FROM replies WHERE poster_public_id = ?", ("a",)
+        ).fetchone()[0]
+        self.assertEqual(by_poster["a"]["n"], profile_count)
+        self.assertEqual(by_poster["a"]["position"], 1)
+        self.assertEqual(by_poster["b"]["position"], 2)
+        self.assertEqual(by_poster["c"]["position"], 2)
+        self.assertEqual(len(rows), 3)
+
+        sql, args = rank.profile_lifetime_sql("c")
+        rows = [dict(r) for r in self.db.execute(sql, args)]
+        self.assertIn("c", {r["poster"] for r in rows})
+
+    def test_profile_lifetime_limit_and_member_outside_top_100(self):
+        self.db.executemany("INSERT INTO replies VALUES (?, 10, ?, ?, '2026-12-21 00:00:00', 'ok')",
+                            [(100 + i, f"user{i:03}", f"user{i:03}") for i in range(120)])
+        sql, args = rank.profile_lifetime_sql()
+        rows = [dict(r) for r in self.db.execute(sql, args)]
+        self.assertEqual(len(rows), 100)
+
+        sql, args = rank.profile_lifetime_sql("user119")
+        rows = [dict(r) for r in self.db.execute(sql, args)]
+        self.assertEqual(len(rows), 101)
+        own = next(r for r in rows if r["poster"] == "user119")
+        self.assertEqual(own["position"], 2)
+
     def test_jst_boundaries(self):
         now = datetime(2026, 12, 20, 15, tzinfo=timezone.utc)
         start, end = rank.bounds("week", now)
@@ -300,6 +330,7 @@ class RankingTests(unittest.TestCase):
         self.assertIn('id="rankings-tab" class="content-section"', index)
         self.assertIn('data-ranking-mode="games"', index)
         self.assertIn('data-ranking-mode="replies"', index)
+        self.assertNotIn('data-period=', index)
         rank_script = index[index.rfind("<script>"):index.rfind("</script>")]
         self.assertIn("text.textContent = name", rank_script)
         self.assertNotIn("location.reload", rank_script)
@@ -307,6 +338,7 @@ class RankingTests(unittest.TestCase):
         app = (ROOT / "app.py").read_text(encoding="utf-8")
         self.assertIn("@app.get('/api/game-rankings')", app)
         self.assertIn("@app.get('/rankings')", app)
+        self.assertIn("profile_lifetime_sql", app)
 
     def test_api_limit_and_own_rank(self):
         self.db.executemany("INSERT INTO replies VALUES (?, 10, ?, ?, '2026-12-21 00:00:00', 'ok')",
