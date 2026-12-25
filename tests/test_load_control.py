@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -14,6 +15,37 @@ import aiosqlite
 import httpx
 import app
 import load_control as load
+
+
+class ReplyRankingTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE replies(id INTEGER PRIMARY KEY, poster_public_id TEXT);
+            CREATE TABLE users(public_id TEXT PRIMARY KEY, username TEXT, icon_path TEXT);
+            INSERT INTO users VALUES ('a','Alice',''),('b','Bob',''),('c','Carol','');
+            INSERT INTO replies VALUES (1,'a'),(2,'a'),(3,'b'),(4,'c'),(5,NULL);
+        """)
+
+    def test_profile_totals_and_standard_ties(self):
+        sql, params = app._profile_lifetime_sql()
+        rows = [dict(row) for row in self.db.execute(sql, params)]
+        self.assertEqual([(r["poster"], r["n"], r["position"]) for r in rows],
+                         [("a", 2, 1), ("b", 1, 2), ("c", 1, 2)])
+        self.assertEqual(app._profile_rank_row(rows[0])["profile_url"], "/profile/a")
+
+    def test_top_100_and_member_outside_top_100(self):
+        self.db.executemany("INSERT INTO replies VALUES (?, ?)",
+                            [(100 + i, f"user{i:03}") for i in range(120)])
+        sql, params = app._profile_lifetime_sql()
+        self.assertEqual(len(list(self.db.execute(sql, params))), 100)
+        sql, params = app._profile_lifetime_sql("user119")
+        rows = [dict(row) for row in self.db.execute(sql, params)]
+        self.assertEqual(len(rows), 101)
+        own = next(row for row in rows if row["poster"] == "user119")
+        self.assertEqual(own["position"], 2)
 
 
 class CursorTests(unittest.TestCase):
@@ -128,6 +160,19 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, "execute_query", AsyncMock(side_effect=app.DatabaseQueryError("failed"))):
             with self.assertRaises(app.DatabaseQueryError):
                 await app._authenticate_user("test", "password")
+
+    async def test_profile_ranking_query_uses_sql_and_bound_params(self):
+        calls = []
+
+        async def query(sql, params):
+            calls.append((sql, params))
+            return []
+
+        with patch.object(app, "execute_query", query):
+            self.assertEqual(await app._fetch_profile_lifetime_rows("member-1"), [])
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(calls[0][0], str)
+        self.assertEqual(calls[0][1], ["member-1"])
 
     async def test_chat_list_caps_unread_work(self):
         conn = await app._get_db_conn()
