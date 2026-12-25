@@ -1,413 +1,165 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ランキング</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ランキング</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>
+try { if (localStorage.getItem('talk_ch_theme') === 'light') document.documentElement.setAttribute('data-theme', 'light'); } catch (e) {}
+</script>
+<style>
+:root {
+    --bg-color:#0f172a; --panel-bg:#1e293b; --border-color:#334155;
+    --text-main:#f8fafc; --text-muted:#94a3b8; --accent-color:#38bdf8; --on-accent:#0f172a;
+    --gold:#facc15; --silver:#cbd5e1; --bronze:#f59e0b;
+}
+html[data-theme="light"] {
+    --bg-color:#dfe0dc; --panel-bg:#eeece6; --border-color:#c7c5bd;
+    --text-main:#0f172a; --text-muted:#475569; --accent-color:#0369a1; --on-accent:#fff;
+    --gold:#854d0e; --silver:#475569; --bronze:#9a3412;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg-color); color:var(--text-main); font-family:'Inter',sans-serif; }
+svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+a { color:var(--accent-color); }
+a:focus-visible, button:focus-visible { outline:2px solid var(--accent-color); outline-offset:2px; }
 
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+.top { position:sticky; top:0; z-index:10; background:var(--panel-bg); border-bottom:1px solid var(--border-color); }
+.wrap { max-width:720px; margin:0 auto; padding:0 12px; }
+.header-row { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:52px; }
+h1 { margin:0; font-size:17px; }
+.header-actions { display:flex; align-items:center; gap:4px; font-size:13px; }
+.header-actions a { color:var(--text-muted); text-decoration:none; padding:12px 8px; }
+.theme-btn { width:40px; height:40px; display:grid; place-items:center; background:none; border:0; color:var(--text-main); cursor:pointer; }
+.theme-btn .sun, html[data-theme="light"] .theme-btn .moon { display:none; }
+html[data-theme="light"] .theme-btn .sun { display:block; }
 
-    <script>
-        (function() {
-            var saved = localStorage.getItem('talk_ch_theme');
-            if (saved === 'light') {
-                document.documentElement.setAttribute('data-theme', 'light');
-            }
-        })();
-    </script>
+.tab-bar { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; padding-bottom:10px; }
+.tab-btn { display:flex; flex-direction:column; align-items:center; gap:4px; padding:8px 0; border:1px solid var(--border-color); border-radius:10px; background:var(--bg-color); color:var(--text-main); font:600 11px/1.4 'Inter',sans-serif; white-space:nowrap; cursor:pointer; }
+.tab-btn[aria-selected="true"] { background:var(--accent-color); border-color:var(--accent-color); color:var(--on-accent); }
 
-    <style>
-        :root {
-            --bg-color: #0f172a;
-            --panel-bg: #1e293b;
-            --border-color: #334155;
-            --text-main: #f8fafc;
-            --text-muted: #94a3b8;
-            --accent-color: #38bdf8;
-            --accent-hover: #0ea5e9;
-            --danger-color: #f43f5e;
-            --gold: #facc15;
-            --silver: #cbd5e1;
-            --bronze: #d97706;
-        }
+main { padding-top:16px; padding-bottom:32px; }
+.panel-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
+h2 { margin:0; font-size:15px; }
+.play { padding:9px 16px; border:1px solid var(--accent-color); border-radius:999px; font-size:13px; font-weight:600; text-decoration:none; }
 
-        html[data-theme="light"] {
-            --bg-color: #dfe0dc;
-            --panel-bg: #eeece6;
-            --border-color: #c7c5bd;
-            --text-main: #0f172a;
-            --text-muted: #64748b;
-            --accent-color: #0284c7;
-            --accent-hover: #0369a1;
-            --danger-color: #e11d48;
-        }
-
-        * { box-sizing: border-box; }
-
-        html, body {
-            margin: 0;
-            padding: 0;
-            background-color: var(--bg-color);
-            color: var(--text-main);
-            font-family: 'Inter', sans-serif;
-            min-height: 100%;
-        }
-
-        .header-area {
-            position: sticky;
-            top: 0;
-            width: 100%;
-            padding: 10px 16px;
-            background-color: var(--panel-bg);
-            border-bottom: 1px solid var(--border-color);
-            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-            z-index: 10;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-
-        .header-title {
-            font-size: 16px;
-            font-weight: 700;
-        }
-
-        .header-actions {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            font-size: 12px;
-        }
-
-        .header-actions a {
-            color: var(--text-muted);
-            text-decoration: none;
-        }
-        .header-actions a:hover {
-            color: var(--accent-color);
-        }
-
-        .theme-toggle-btn {
-            background: rgba(255,255,255,0.1);
-            border: 1px solid var(--border-color);
-            color: var(--text-main);
-            border-radius: 6px;
-            padding: 3px 8px;
-            font-size: 12px;
-            cursor: pointer;
-        }
-
-        .container {
-            max-width: 720px;
-            margin: 0 auto;
-            padding: 16px;
-        }
-
-        .tab-bar {
-            display: flex;
-            border: 1px solid var(--border-color);
-            border-radius: 8px;
-            overflow: hidden;
-            margin-bottom: 16px;
-        }
-
-        .tab-btn {
-            flex: 1;
-            padding: 10px 8px;
-            text-align: center;
-            font-size: 13px;
-            font-weight: 600;
-            background: var(--panel-bg);
-            color: var(--text-muted);
-            border: none;
-            cursor: pointer;
-            border-right: 1px solid var(--border-color);
-        }
-        .tab-btn:last-child { border-right: none; }
-        .tab-btn.active {
-            background: var(--accent-color);
-            color: #0f172a;
-        }
-
-        .ranking-panel { display: none; }
-        .ranking-panel.active { display: block; }
-
-        .ranking-table {
-            width: 100%;
-            border-collapse: collapse;
-            background: var(--panel-bg);
-            border: 1px solid var(--border-color);
-            border-radius: 8px;
-            overflow: hidden;
-            font-size: 13px;
-        }
-
-        .ranking-table th, .ranking-table td {
-            padding: 8px 10px;
-            border-bottom: 1px solid var(--border-color);
-            text-align: left;
-        }
-        .ranking-table th {
-            color: var(--text-muted);
-            font-weight: 600;
-            font-size: 11px;
-            text-transform: uppercase;
-            letter-spacing: 0.03em;
-        }
-        .ranking-table tr:last-child td {
-            border-bottom: none;
-        }
-
-        .rank-num {
-            width: 32px;
-            font-weight: 700;
-            color: var(--text-muted);
-        }
-        .rank-1 .rank-num { color: var(--gold); }
-        .rank-2 .rank-num { color: var(--silver); }
-        .rank-3 .rank-num { color: var(--bronze); }
-
-        .player-name {
-            font-weight: 600;
-        }
-
-        /* 会員の名前はプロフィールへのリンク(ゲストはリンクなし) */
-        .player-name a {
-            color: inherit;
-            text-decoration: none;
-        }
-        .player-name a:hover,
-        .player-name a:focus-visible {
-            color: var(--accent-color);
-            text-decoration: underline;
-        }
-
-        .rating-val {
-            font-weight: 700;
-            color: var(--accent-color);
-        }
-
-        .wld {
-            color: var(--text-muted);
-            font-size: 12px;
-            white-space: nowrap;
-        }
-
-        .play-link {
-            text-align: center;
-            padding: 12px 0 0;
-            font-size: 13px;
-        }
-        .play-link a, .empty-state a {
-            color: var(--accent-color);
-            text-decoration: none;
-            font-weight: 600;
-        }
-
-        .empty-state {
-            text-align: center;
-            color: var(--text-muted);
-            padding: 32px 0;
-            font-size: 13px;
-        }
-    </style>
+.list { list-style:none; margin:0; padding:0; background:var(--panel-bg); border:1px solid var(--border-color); border-radius:12px; overflow:hidden; }
+.row { display:flex; align-items:center; gap:12px; padding:11px 14px; border-top:1px solid var(--border-color); }
+.row:first-child { border-top:0; }
+.rank { width:30px; height:30px; flex:none; display:grid; place-items:center; font-weight:700; font-variant-numeric:tabular-nums; color:var(--text-muted); }
+.rank-1 .rank, .rank-2 .rank, .rank-3 .rank { border:2px solid currentColor; border-radius:50%; }
+.rank-1 .rank { color:var(--gold); }
+.rank-2 .rank { color:var(--silver); }
+.rank-3 .rank { color:var(--bronze); }
+.who { flex:1; min-width:0; }
+.name { display:block; font-weight:600; font-size:14px; overflow-wrap:anywhere; }
+.name a { color:inherit; text-decoration:underline; text-decoration-color:var(--border-color); text-underline-offset:3px; }
+.sub { display:block; margin-top:2px; color:var(--text-muted); font-size:12px; }
+.score { text-align:right; font-weight:700; font-size:18px; font-variant-numeric:tabular-nums; }
+.score small { display:block; color:var(--text-muted); font-size:11px; font-weight:500; }
+.empty { text-align:center; color:var(--text-muted); padding:32px 0; font-size:13px; }
+</style>
 </head>
 <body>
 
-    <div class="header-area">
-        <div class="header-title">🏆 ランキング</div>
-        <div class="header-actions">
-            <button type="button" id="theme-toggle-btn" class="theme-toggle-btn">🌙</button>
-            <a href="/">← 掲示板に戻る</a>
+{% macro player(p) -%}
+{% if p.public_id %}<a href="{{ url_for('profile_view', public_id=p.public_id) }}">{{ p.display_name }}</a>{% else %}{{ p.display_name }}{% endif %}
+{%- endmacro %}
+
+{% macro panel(key, title, rows, play_url, is_score) %}
+<section id="panel-{{ key }}" class="ranking-panel" role="tabpanel" aria-labelledby="tab-{{ key }}"{% if key != 'othello' %} hidden{% endif %}>
+    <div class="panel-head">
+        <h2>{{ title }}</h2>
+        {% if play_url %}<a class="play" href="{{ play_url }}">遊ぶ</a>{% endif %}
+    </div>
+    {% if rows %}
+    <ol class="list">
+        {% for p in rows %}
+        <li class="row rank-{{ loop.index }}">
+            <span class="rank">{{ loop.index }}</span>
+            <span class="who">
+                <span class="name">{{ player(p) }}</span>
+                {% if is_score %}
+                <span class="sub">レベル {{ p.best_level }}</span>
+                {% else %}
+                {% set total = p.wins + p.losses + p.draws %}
+                <span class="sub">{{ p.wins }}勝 {{ p.losses }}敗 {{ p.draws }}分{% if total %}、勝率 {{ (p.wins * 100 / total) | round | int }}%{% endif %}</span>
+                {% endif %}
+            </span>
+            <span class="score">{{ p.best_score if is_score else p.rating }}<small>{{ 'スコア' if is_score else 'レート' }}</small></span>
+        </li>
+        {% endfor %}
+    </ol>
+    {% else %}
+    <div class="empty">まだ記録がありません。</div>
+    {% endif %}
+</section>
+{% endmacro %}
+
+<header class="top">
+    <div class="wrap">
+        <div class="header-row">
+            <h1>ランキング</h1>
+            <div class="header-actions">
+                <button type="button" id="theme-toggle-btn" class="theme-btn" aria-label="明るい表示と暗い表示を切り替える">
+                    <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5C18.9 15 17.7 15.3 16.5 15.3C11.9 15.3 8.7 12.1 8.7 7.5C8.7 6.3 9 5.1 9.5 4C6.2 5.3 4 8.4 4 12C4 16.7 7.8 20.5 12.5 20.5C15.9 20.5 18.7 18.1 20 14.5Z"/></svg>
+                    <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19"/></svg>
+                </button>
+                <a href="/">掲示板に戻る</a>
+            </div>
+        </div>
+        <div class="tab-bar" role="tablist" aria-label="ゲームの種類">
+            <button type="button" class="tab-btn" role="tab" id="tab-othello" data-key="othello" aria-selected="true">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="6"/><circle cx="15" cy="15" r="6" fill="currentColor"/></svg>オセロ</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-chess" data-key="chess" aria-selected="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6.5" r="3.5"/><path d="M9.5 10h5M10 10C10 14 9 16 7.5 18h9C15 16 14 14 14 10M6 21h12"/></svg>チェス</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-shogi" data-key="shogi" aria-selected="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L18 7L20 21H4L6 7Z"/><path d="M9 11h6M12 11v6M9 17h6"/></svg>将棋</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-tetris" data-key="tetris" aria-selected="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v6h-6v6H9v-6H3Z"/><path d="M9 6v6h6V6"/></svg>テトリス</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-breakout" data-key="breakout" aria-selected="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h8v4H3ZM13 4h8v4h-8ZM8 10h8v4H8ZM7 20h10"/><circle cx="17" cy="17" r="1"/></svg>ブロック崩し</button>
         </div>
     </div>
+</header>
 
-    <div class="container">
-        <div class="tab-bar">
-            <button type="button" class="tab-btn active" data-target="panel-othello">オセロ</button>
-            <button type="button" class="tab-btn" data-target="panel-chess">チェス</button>
-            <button type="button" class="tab-btn" data-target="panel-shogi">将棋</button>
-            <button type="button" class="tab-btn" data-target="panel-tetris">テトリス</button>
-            <button type="button" class="tab-btn" data-target="panel-breakout">ブロック崩し</button>
-        </div>
+<main class="wrap">
+    {{ panel('othello', 'オセロ', othello_ranking, '/game', false) }}
+    {{ panel('chess', 'チェス', chess_ranking, '/chess', false) }}
+    {{ panel('shogi', '将棋', shogi_ranking, none, false) }}
+    {{ panel('tetris', 'テトリス', tetris_ranking, '/tetris', true) }}
+    {{ panel('breakout', 'ブロック崩し', breakout_ranking, '/breakout', true) }}
+</main>
 
-        <div id="panel-othello" class="ranking-panel active">
-            {% if othello_ranking %}
-            <table class="ranking-table">
-                <thead>
-                    <tr>
-                        <th class="rank-num">#</th>
-                        <th>名前</th>
-                        <th>レート</th>
-                        <th>戦績</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for p in othello_ranking %}
-                    <tr class="rank-{{ loop.index }}">
-                        <td class="rank-num">{{ loop.index }}</td>
-                        <td class="player-name">
-                            {% if p.public_id %}<a href="{{ url_for('profile_view', public_id=p.public_id) }}">{{ p.display_name }}</a>{% else %}{{ p.display_name }}{% endif %}
-                        </td>
-                        <td class="rating-val">{{ p.rating }}</td>
-                        <td class="wld">{{ p.wins }}勝{{ p.losses }}敗{{ p.draws }}分</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-            {% else %}
-            <div class="empty-state">まだ対戦記録がありません。</div>
-            {% endif %}
-        </div>
-
-        <div id="panel-chess" class="ranking-panel">
-            {% if chess_ranking %}
-            <table class="ranking-table">
-                <thead>
-                    <tr>
-                        <th class="rank-num">#</th>
-                        <th>名前</th>
-                        <th>レート</th>
-                        <th>戦績</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for p in chess_ranking %}
-                    <tr class="rank-{{ loop.index }}">
-                        <td class="rank-num">{{ loop.index }}</td>
-                        <td class="player-name">
-                            {% if p.public_id %}<a href="{{ url_for('profile_view', public_id=p.public_id) }}">{{ p.display_name }}</a>{% else %}{{ p.display_name }}{% endif %}
-                        </td>
-                        <td class="rating-val">{{ p.rating }}</td>
-                        <td class="wld">{{ p.wins }}勝{{ p.losses }}敗{{ p.draws }}分</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-            {% else %}
-            <div class="empty-state">まだ対戦記録がありません。</div>
-            {% endif %}
-        </div>
-
-        <div id="panel-shogi" class="ranking-panel">
-            {% if shogi_ranking %}
-            <table class="ranking-table">
-                <thead>
-                    <tr>
-                        <th class="rank-num">#</th>
-                        <th>名前</th>
-                        <th>レート</th>
-                        <th>戦績</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for p in shogi_ranking %}
-                    <tr class="rank-{{ loop.index }}">
-                        <td class="rank-num">{{ loop.index }}</td>
-                        <td class="player-name">
-                            {% if p.public_id %}<a href="{{ url_for('profile_view', public_id=p.public_id) }}">{{ p.display_name }}</a>{% else %}{{ p.display_name }}{% endif %}
-                        </td>
-                        <td class="rating-val">{{ p.rating }}</td>
-                        <td class="wld">{{ p.wins }}勝{{ p.losses }}敗{{ p.draws }}分</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-            {% else %}
-            <div class="empty-state">まだ対戦記録がありません。</div>
-            {% endif %}
-        </div>
-
-        <div id="panel-tetris" class="ranking-panel">
-            {% if tetris_ranking %}
-            <table class="ranking-table">
-                <thead>
-                    <tr>
-                        <th class="rank-num">#</th>
-                        <th>名前</th>
-                        <th>スコア</th>
-                        <th>レベル</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for p in tetris_ranking %}
-                    <tr class="rank-{{ loop.index }}">
-                        <td class="rank-num">{{ loop.index }}</td>
-                        <td class="player-name">
-                            {% if p.public_id %}<a href="{{ url_for('profile_view', public_id=p.public_id) }}">{{ p.display_name }}</a>{% else %}{{ p.display_name }}{% endif %}
-                        </td>
-                        <td class="rating-val">{{ p.best_score }}</td>
-                        <td class="wld">Lv.{{ p.best_level }}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-            <div class="play-link"><a href="/tetris">▶ テトリスで遊ぶ</a></div>
-            {% else %}
-            <div class="empty-state">まだ記録がありません。<br><a href="/tetris">▶ 一番乗りを狙おう</a></div>
-            {% endif %}
-        </div>
-
-        <div id="panel-breakout" class="ranking-panel">
-            {% if breakout_ranking %}
-            <table class="ranking-table">
-                <thead>
-                    <tr>
-                        <th class="rank-num">#</th>
-                        <th>名前</th>
-                        <th>スコア</th>
-                        <th>レベル</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for p in breakout_ranking %}
-                    <tr class="rank-{{ loop.index }}">
-                        <td class="rank-num">{{ loop.index }}</td>
-                        <td class="player-name">
-                            {% if p.public_id %}<a href="{{ url_for('profile_view', public_id=p.public_id) }}">{{ p.display_name }}</a>{% else %}{{ p.display_name }}{% endif %}
-                        </td>
-                        <td class="rating-val">{{ p.best_score }}</td>
-                        <td class="wld">Lv.{{ p.best_level }}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-            <div class="play-link"><a href="/breakout">▶ ブロック崩しで遊ぶ</a></div>
-            {% else %}
-            <div class="empty-state">まだ記録がありません。<br><a href="/breakout">▶ 一番乗りを狙おう</a></div>
-            {% endif %}
-        </div>
-    </div>
-
-    <script>
-        document.querySelectorAll('.tab-btn').forEach(function(btn) {
-            btn.addEventListener('click', function() {
-                document.querySelectorAll('.tab-btn').forEach(function(b) { b.classList.remove('active'); });
-                document.querySelectorAll('.ranking-panel').forEach(function(p) { p.classList.remove('active'); });
-                btn.classList.add('active');
-                document.getElementById(btn.dataset.target).classList.add('active');
-            });
+<script>
+(function () {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab-btn'));
+    function select(key) {
+        if (!tabs.some(function (t) { return t.dataset.key === key; })) key = 'othello';
+        tabs.forEach(function (t) {
+            var on = t.dataset.key === key;
+            t.setAttribute('aria-selected', on);
+            document.getElementById('panel-' + t.dataset.key).hidden = !on;
         });
-
-        var themeBtn = document.getElementById('theme-toggle-btn');
-        function applyThemeIcon() {
-            var isLight = document.documentElement.getAttribute('data-theme') === 'light';
-            themeBtn.textContent = isLight ? '☀️' : '🌙';
-        }
-        themeBtn.addEventListener('click', function() {
-            var isLight = document.documentElement.getAttribute('data-theme') === 'light';
-            if (isLight) {
-                document.documentElement.removeAttribute('data-theme');
-                localStorage.setItem('talk_ch_theme', 'dark');
-            } else {
-                document.documentElement.setAttribute('data-theme', 'light');
-                localStorage.setItem('talk_ch_theme', 'light');
-            }
-            applyThemeIcon();
+    }
+    tabs.forEach(function (t) {
+        t.addEventListener('click', function () {
+            history.replaceState(null, '', '#' + t.dataset.key);
+            select(t.dataset.key);
+            window.scrollTo(0, 0);
         });
-        applyThemeIcon();
-    </script>
+    });
+    window.addEventListener('hashchange', function () { select(location.hash.slice(1)); });
+    select(location.hash.slice(1));
+
+    document.getElementById('theme-toggle-btn').addEventListener('click', function () {
+        var root = document.documentElement;
+        var toLight = root.getAttribute('data-theme') !== 'light';
+        if (toLight) root.setAttribute('data-theme', 'light'); else root.removeAttribute('data-theme');
+        try { localStorage.setItem('talk_ch_theme', toLight ? 'light' : 'dark'); } catch (e) {}
+    });
+})();
+</script>
 </body>
 </html>
