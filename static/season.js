@@ -1,6 +1,6 @@
 /* talk-ch 季節演出(クリスマス → 新年)
    - 期間内だけ自動で有効。ユーザーは左下のボタンで切り替え可(localStorageに保存)
-   - 新年: 初日の出バナー(カウントダウン・掲示板向け初みくじ)(1日1回)。&done=1 で年明け後の表示を確認できる
+   - 新年: 背景の富士山から昇る初日(カウントダウン・掲示板向け初みくじ)(1日1回)。&done=1 で年明け後の表示を確認できる
    - 確認用: URLに ?season=xmas (クリスマス) / ?season=newyear (新年) を付けると期間外でも表示 */
 (function () {
     'use strict';
@@ -97,28 +97,41 @@
         if (ctx) ctx.clearRect(0, 0, W, H);
     }
 
-    // 新年: ロビー上部の「初日の出」バナー。年明けまでは夜空とカウントダウン、年が明けると日が昇る
-    var banner = null;
-    function bannerArt() {
-        var sea = '', stars = '', i, r, x;
-        for (r = 0; r < 6; r++) for (x = -480 + (r % 2) * 24; x <= 744; x += 48)
-            sea += '<g transform="translate(' + x + ' ' + (262 + r * 12) + ')"><circle r="24"/><circle r="16"/><circle r="8"/></g>';
-        for (i = 0; i < 60; i++)
-            stars += '<circle cx="' + (-480 + (i * 137) % 1200) + '" cy="' + (8 + (i * 53) % 150) + '" r="' + (i % 5 ? 1 : 1.8) + '"/>';
-        function sky(cls, a, b) {
-            return '<linearGradient id="nb-' + cls + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + a + '"/><stop offset=".85" stop-color="' + b + '"/></linearGradient>' +
-                '<rect class="' + cls + '" x="-480" width="1200" height="300" fill="url(#nb-' + cls + ')"/>';
+    // 新年: 背景の富士山(IMG_0565/0566、2360×1278)の後ろから初日が昇る
+    var banner = null, sunLayer = null;
+    // 稜線の高さ(画像の x=1200 から16pxおき)。背景画像を差し替えたら作り直す
+    var EDGE_LIGHT = [898, 892, 887, 880, 872, 865, 858, 850, 845, 837, 827, 817, 806, 796, 785, 775, 763, 751, 741, 731, 720, 710, 700, 699, 698, 696, 696, 693, 694, 699, 705, 716, 726, 737, 747, 761, 774, 784, 794, 803, 812, 821, 827, 836, 845, 852, 860, 867, 874, 881, 887];
+    var EDGE_DARK = [900, 895, 888, 882, 875, 867, 858, 851, 844, 835, 825, 816, 806, 796, 786, 776, 764, 751, 740, 729, 720, 713, 705, 703, 703, 702, 702, 700, 699, 705, 713, 722, 731, 745, 756, 767, 778, 787, 795, 805, 813, 822, 830, 840, 849, 856, 863, 869, 877, 883, 893];
+    function initSunrise() {
+        var before = getComputedStyle(document.body, '::before');
+        if (before.backgroundImage.indexOf('IMG_056') < 0) return;
+        function clip(id, ys) {
+            var d = 'M1200 0H2000';
+            for (var i = ys.length - 1; i >= 0; i--) d += 'L' + (1200 + i * 16) + ' ' + ys[i];
+            return '<clipPath id="' + id + '"><path d="' + d + 'Z"/></clipPath>';
         }
-        var fuji = 'M300 264C410 226 465 150 496 100Q520 90 544 100C575 150 630 226 740 264Z';
-        return '<svg viewBox="-480 0 1200 300" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">' +
-            sky('night', '#0B1233', '#3A3566') + sky('dawn', '#FFF7E0', '#F4A95F') +
-            '<g class="stars" fill="#FBEBB8">' + stars + '</g>' +
-            '<g class="sun"><circle cx="520" cy="112" r="92" fill="#F6C453" opacity=".4"/><circle cx="520" cy="112" r="76" fill="#D9362B"/></g>' +
-            '<clipPath id="nb-fuji"><path d="' + fuji + '"/></clipPath><path d="' + fuji + '" fill="#223763"/>' +
-            '<path clip-path="url(#nb-fuji)" fill="#FDFCF8" d="M400 60H640V136L592 156L571 134L551 160L533 136L515 168L497 138L478 158L459 134L442 152L400 136Z"/>' +
-            '<g fill="#E9C66B"><rect x="390" y="214" width="150" height="11" rx="5.5"/><rect x="430" y="225" width="170" height="11" rx="5.5"/>' +
-            '<rect x="585" y="58" width="100" height="10" rx="5"/><rect x="625" y="68" width="130" height="10" rx="5"/><rect x="560" y="208" width="180" height="11" rx="5.5"/></g>' +
-            '<g fill="#1B4A7A" stroke="#E8EEF5" stroke-width="1.6">' + sea + '</g></svg>';
+        function sun(cls, id) {
+            return '<g class="' + cls + '" clip-path="url(#' + id + ')"><g class="ns-sun"><circle cx="1600" cy="655" r="290" fill="url(#ns-glow)"/><circle cx="1600" cy="655" r="165" fill="#DB4332"/></g></g>';
+        }
+        sunLayer = document.createElement('div');
+        sunLayer.id = 'season-sunrise';
+        sunLayer.hidden = !on;
+        sunLayer.setAttribute('aria-hidden', 'true');
+        sunLayer.innerHTML = '<svg viewBox="0 0 2360 1278"><defs><radialGradient id="ns-glow"><stop offset=".5" stop-color="#FFC45C" stop-opacity=".7"/><stop offset="1" stop-color="#FFC45C" stop-opacity="0"/></radialGradient>' +
+            clip('ns-l', EDGE_LIGHT) + clip('ns-d', EDGE_DARK) + '</defs>' + sun('lt', 'ns-l') + sun('dk', 'ns-d') + '</svg>';
+        document.body.appendChild(sunLayer);
+        var svg = sunLayer.firstChild;
+        // 背景画像の cover + background-position と同じ位置・大きさに合わせる
+        function fit() {
+            var W = root.clientWidth, H = window.innerHeight, k = Math.max(W / 2360, H / 1278);
+            var pos = getComputedStyle(document.body, '::before').backgroundPosition.split(' ');
+            svg.style.width = 2360 * k + 'px';
+            svg.style.height = 1278 * k + 'px';
+            svg.style.left = (W - 2360 * k) * parseFloat(pos[0]) / 100 + 'px';
+            svg.style.top = (H - 1278 * k) * parseFloat(pos[1]) / 100 + 'px';
+        }
+        fit();
+        window.addEventListener('resize', fit);
     }
 
     // 掲示板向けの初みくじ(1日1回。結果はコピーしてスレに貼れる)
@@ -162,17 +175,17 @@
         banner.id = 'season-banner';
         banner.hidden = !on;
         banner.setAttribute('aria-label', nyYear + '年 新年');
-        banner.innerHTML = '<div class="nb-scene">' + bannerArt() +
-            '<div class="nb-wait"><div class="nb-label">' + nyYear + 'まで</div><div class="nb-time"><b></b>日<span></span></div></div>' +
-            '<div class="nb-greet"><div class="nb-title">謹賀新年</div><div class="nb-year">令和' + ('元二三四五六七八九十'.charAt(nyYear - 2019) || nyYear - 2018) + '年　' + stem + eto + '<i>' + eto + '</i></div></div></div>' +
+        banner.innerHTML = '<div class="nb-wait"><span class="nb-label">' + nyYear + 'まで</span><span class="nb-time"><b></b>日 <span></span></span></div>' +
+            '<div class="nb-greet"><div class="nb-title">謹賀新年</div><div>令和' + ('元二三四五六七八九十'.charAt(nyYear - 2019) || nyYear - 2018) + '年　' + stem + eto + '</div></div>' +
             '<div class="nb-omikuji"><div class="nb-slip" hidden></div><button type="button" class="nb-draw">初みくじを引く</button><button type="button" class="nb-copy" hidden>結果をコピー</button></div>';
         hero.insertBefore(banner, hero.firstChild);
         initOmikuji();
+        initSunrise();
         var days = banner.querySelector('b'), hms = banner.querySelector('.nb-time span'), target = new Date(nyYear, 0, 1), timer;
         function pad(n) { return n < 10 ? '0' + n : '' + n; }
         function tick() {
             var s = forceDone ? 0 : Math.ceil((target - new Date()) / 1000);
-            if (s <= 0) { clearInterval(timer); banner.classList.add('open'); setGreeting(); return; }
+            if (s <= 0) { clearInterval(timer); banner.classList.add('open'); if (sunLayer) sunLayer.classList.add('open'); setGreeting(); return; }
             days.textContent = Math.floor(s / 86400);
             hms.textContent = pad(Math.floor(s % 86400 / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60);
         }
@@ -260,6 +273,7 @@
         garland.hidden = !on || ny;
         cv.hidden = !on || ny;
         if (banner) banner.hidden = !on;
+        if (sunLayer) sunLayer.hidden = !on;
         btn.classList.toggle('off', !on);
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
         if (on) startSnow(); else stopSnow();
