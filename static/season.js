@@ -97,41 +97,17 @@
         if (ctx) ctx.clearRect(0, 0, W, H);
     }
 
-    // 新年: 背景の富士山(IMG_0565/0566、2360×1278)の後ろから初日が昇る
+    // 新年: 背景の富士山(fuji.js のSVG)の空と山の間に初日を入れる。山が手前に描かれるのでズレない
     var banner = null, sunLayer = null;
-    // 稜線の高さ(画像の x=1200 から16pxおき)。背景画像を差し替えたら作り直す
-    var EDGE_LIGHT = [898, 892, 887, 880, 872, 865, 858, 850, 845, 837, 827, 817, 806, 796, 785, 775, 763, 751, 741, 731, 720, 710, 700, 699, 698, 696, 696, 693, 694, 699, 705, 716, 726, 737, 747, 761, 774, 784, 794, 803, 812, 821, 827, 836, 845, 852, 860, 867, 874, 881, 887];
-    var EDGE_DARK = [900, 895, 888, 882, 875, 867, 858, 851, 844, 835, 825, 816, 806, 796, 786, 776, 764, 751, 740, 729, 720, 713, 705, 703, 703, 702, 702, 700, 699, 705, 713, 722, 731, 745, 756, 767, 778, 787, 795, 805, 813, 822, 830, 840, 849, 856, 863, 869, 877, 883, 893];
     function initSunrise() {
-        var before = getComputedStyle(document.body, '::before');
-        if (before.backgroundImage.indexOf('IMG_056') < 0) return;
-        function clip(id, ys) {
-            var d = 'M1200 0H2000';
-            for (var i = ys.length - 1; i >= 0; i--) d += 'L' + (1200 + i * 16) + ' ' + ys[i];
-            return '<clipPath id="' + id + '"><path d="' + d + 'Z"/></clipPath>';
+        sunLayer = document.getElementById('fuji-bg');
+        if (!sunLayer) return;
+        var slots = sunLayer.querySelectorAll('.fuji-sun');
+        for (var i = 0; i < slots.length; i++) {
+            slots[i].innerHTML = '<defs><radialGradient id="ns-glow' + i + '"><stop offset=".5" stop-color="#FFC45C" stop-opacity=".7"/><stop offset="1" stop-color="#FFC45C" stop-opacity="0"/></radialGradient></defs>' +
+                '<g class="ns-sun"><circle cx="1600" cy="655" r="290" fill="url(#ns-glow' + i + ')"/><circle cx="1600" cy="655" r="165" fill="#DB4332"/></g>';
         }
-        function sun(cls, id) {
-            return '<g class="' + cls + '" clip-path="url(#' + id + ')"><g class="ns-sun"><circle cx="1600" cy="655" r="290" fill="url(#ns-glow)"/><circle cx="1600" cy="655" r="165" fill="#DB4332"/></g></g>';
-        }
-        sunLayer = document.createElement('div');
-        sunLayer.id = 'season-sunrise';
-        sunLayer.hidden = !on;
-        sunLayer.setAttribute('aria-hidden', 'true');
-        sunLayer.innerHTML = '<svg viewBox="0 0 2360 1278"><defs><radialGradient id="ns-glow"><stop offset=".5" stop-color="#FFC45C" stop-opacity=".7"/><stop offset="1" stop-color="#FFC45C" stop-opacity="0"/></radialGradient>' +
-            clip('ns-l', EDGE_LIGHT) + clip('ns-d', EDGE_DARK) + '</defs>' + sun('lt', 'ns-l') + sun('dk', 'ns-d') + '</svg>';
-        document.body.appendChild(sunLayer);
-        var svg = sunLayer.firstChild;
-        // 背景画像の cover + background-position と同じ位置・大きさに合わせる
-        function fit() {
-            var W = root.clientWidth, H = window.innerHeight, k = Math.max(W / 2360, H / 1278);
-            var pos = getComputedStyle(document.body, '::before').backgroundPosition.split(' ');
-            svg.style.width = 2360 * k + 'px';
-            svg.style.height = 1278 * k + 'px';
-            svg.style.left = (W - 2360 * k) * parseFloat(pos[0]) / 100 + 'px';
-            svg.style.top = (H - 1278 * k) * parseFloat(pos[1]) / 100 + 'px';
-        }
-        fit();
-        window.addEventListener('resize', fit);
+        sunLayer.classList.toggle('sun-off', !on);
     }
 
     // 掲示板向けの初みくじ(1日1回。結果はコピーしてスレに貼れる)
@@ -273,7 +249,7 @@
         garland.hidden = !on || ny;
         cv.hidden = !on || ny;
         if (banner) banner.hidden = !on;
-        if (sunLayer) sunLayer.hidden = !on;
+        if (sunLayer) sunLayer.classList.toggle('sun-off', !on);
         btn.classList.toggle('off', !on);
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
         if (on) startSnow(); else stopSnow();
