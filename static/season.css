@@ -131,21 +131,19 @@ html.season.ny .season-countdown.nc { background: none; border: 0; padding: 0; t
     html.season.ny .season-countdown.nc { width: 100%; text-align: center; }
     .nc-time { justify-content: center; gap: 6px; }
 }
-#fuji-bg .ns-sun { opacity: 0; transform: translateY(460px); transition: transform 5s cubic-bezier(.2,.7,.3,1), opacity 1.5s; }
-#fuji-bg .ns-sky { opacity: 0; transition: opacity 5s; }
-#fuji-bg .ns-rays { opacity: 0; transform-origin: 1600px 660px; transform: scale(.4) rotate(-10deg); transition: opacity 3s 2.5s, transform 24s 2.5s cubic-bezier(.15,.6,.3,1); }
-#fuji-bg.open .ns-sun, #fuji-bg.open .ns-sky { opacity: 1; transform: none; }
-#fuji-bg.open .ns-rays { opacity: .75; transform: none; }
+#fuji-bg [class^="ns-"] { opacity: 0; transform-origin: 1600px 690px; }
+#fuji-bg .ns-sky { transition: opacity 6s; }
+#fuji-bg .ns-sun { transform: translateY(70px); transition: transform 6s ease-out, opacity 1s; }
+#fuji-bg .ns-rim { transition: opacity 3s 1.5s; }
+#fuji-bg .ns-burst { transform: scale(.05); transition: opacity .6s 2.5s, transform 4s 2.5s cubic-bezier(.1,.7,.2,1); }
+#fuji-bg .ns-rays { transform: rotate(-6deg); transition: opacity 4s 3s, transform 24s 3s ease-out; }
+#fuji-bg.open [class^="ns-"] { opacity: 1; transform: none; }
 #fuji-bg.sun-off .fuji-sun { display: none; }
 #season-banner { margin: 0 0 16px; color: var(--text); text-shadow: var(--text-halo, none); font-family: "Yuji Syuku", "Hiragino Mincho ProN", "Yu Mincho", serif; }
 #season-banner[hidden], #season-banner [hidden] { display: none; }
-#season-banner:not(.open) { margin: 0; }
+#season-banner:not(.open) { margin: 0 0 8px; }
 .nb-greet, .nb-omikuji { display: none; }
 .open .nb-greet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; font-size: 18px; }
 .nb-title { font-size: clamp(42px, 9vw, 56px); line-height: 1.3; color: var(--season-red); }
-.open .nb-omikuji { display: block; margin-top: 6px; }
-.nb-omikuji button { margin-right: 8px; padding: 9px 22px; border: 0; border-radius: 4px; background: #A8232B; color: #fff; font: inherit; text-shadow: none; cursor: pointer; }
-.nb-slip { writing-mode: vertical-rl; width: max-content; height: 15em; margin: 0 0 12px; padding: 14px 16px; line-height: 2.1; background: #FFFDF6; color: #231815; border: 3px double #B7282E; text-shadow: none; font-size: 16px; }
-.nb-slip strong { display: block; font-size: 38px; font-weight: 400; color: #B7282E; text-align: center; margin-left: 10px; }
-@media (prefers-reduced-motion: reduce) { #fuji-bg .ns-sun, #fuji-bg .ns-sky, #fuji-bg .ns-rays { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #fuji-bg [class^="ns-"] { transition: none !important; } }
 @media print { #season-banner { display: none; } }
