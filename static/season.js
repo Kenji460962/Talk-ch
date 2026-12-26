@@ -22,11 +22,14 @@
     else if (v0 >= NY_START || v0 <= NY_END) season = 'newyear';
     var fm = /[?&]season=(xmas|newyear)(&|$)/.exec(location.search);
     if (fm) season = fm[1];
+    var onPage = location.pathname === '/newyear';   // 新年特設ページでは常に新年の演出
+    if (onPage) season = 'newyear';
     if (!season) return;
     var ny = season === 'newyear';
 
     var on = true;
     try { if ((localStorage.getItem(KEY) || localStorage.getItem(OLD_KEY)) === 'off') on = false; } catch (e) {}
+    if (onPage) on = true;
     // 画面がちらつかないよう、色の切り替えは<head>の段階で先に行う
     if (on) { root.classList.add('season'); if (ny) root.classList.add('ny'); }
 
@@ -102,66 +105,53 @@
     function initSunrise() {
         sunLayer = document.getElementById('fuji-bg');
         if (!sunLayer) return;
+        // 日の出: 山頂の一点から、長さも太さも不ぞろいな鋭い光条を出す(均一なぼかしにしない)
+        var X = 1600, Y = 690, NS = 'http://www.w3.org/2000/svg';
         var slots = sunLayer.querySelectorAll('.fuji-sun');
-        // [空の朝焼け(中心→外), 光の筋の色, お日様(中心→縁)]  0=ライト 1=ダーク
-        var THEMES = [
-            [[[0, '#FFC56B', .9], [.25, '#FFB48C', .6], [.6, '#F6C3D4', .3], [1, '#E5EEF7', 0]], '#FFB52E', ['#FFF6CF', '#FFCB4A', '#FF8A2A', '#EC4A2C']],
-            [[[0, '#FFB45A', .8], [.2, '#E8682F', .5], [.5, '#80294A', .32], [1, '#24184A', 0]], '#FFD27A', ['#FFFDF0', '#FFE7A0', '#FFAD42', '#FF6A34']]
+        var THEMES = [   // 0=ライト 1=ダーク: 朝焼け(上→下), 光の色, 稜線の高さ(x=1440から16pxおき)
+            { sky: [[.1, '#8FAFE0', 0], [.32, '#B7AEDD', .45], [.47, '#FFAE96', .85], [.58, '#FF8A45', .95], [1, '#F2A66B', .9]], ray: '#FFAE1F',
+              edge: [775,763,751,741,731,720,710,700,699,698,696,696,693,694,699,705,716,726,737,747,761,774] },
+            { sky: [[.1, '#0B1240', 0], [.3, '#2A2560', .6], [.44, '#7C2C54', .85], [.56, '#E05A28', .95], [1, '#4A1A2E', .85]], ray: '#FFD36E',
+              edge: [776,764,751,740,729,720,713,705,703,703,702,702,700,699,705,713,722,731,745,756,767,778] }
         ];
-        function grad(id, stops, extra) {
-            return '<radialGradient id="' + id + '"' + (extra || '') + '>' + stops.map(function (s) {
-                return '<stop offset="' + s[0] + '" stop-color="' + s[1] + '" stop-opacity="' + s[2] + '"/>';
-            }).join('') + '</radialGradient>';
-        }
+        // 空の光芒(山の後ろ): [角度, 幅(度), 長さ, 濃さ]
+        var BEAMS = [[188,2,1500,.55],[197,.6,900,.8],[209,3.4,1300,.3],[224,1,1100,.65],[238,3.8,800,.2],[251,.5,1000,.75],[263,2,650,.45],[281,.8,950,.8],[294,2.8,750,.25],[309,1.2,1200,.55],[322,.4,800,.85],[335,4,1100,.3],[351,1.6,900,.5]];
+        // 山頂の光条(山の手前): [角度, 長さ, 根元の半幅]
+        var SPIKES = [[-4,980,7],[17,250,3],[33,420,4],[68,170,3],[112,300,3],[146,200,3],[176,900,7],[203,360,4],[229,640,5],[262,230,3],[291,480,4],[318,300,3],[339,560,5]];
+        for (var k = 0; k < 40; k++) SPIKES.push([k * 9 + k * 17 % 7, 60 + k * 31 % 13 * 12, 1.4]);
         function pt(deg, len) {
             var a = deg * Math.PI / 180;
-            return (1600 + Math.cos(a) * len).toFixed(1) + ' ' + (660 + Math.sin(a) * len).toFixed(1);
+            return (X + Math.cos(a) * len).toFixed(1) + ' ' + (Y + Math.sin(a) * len).toFixed(1);
+        }
+        function stops(list) {
+            return list.map(function (s) { return '<stop offset="' + s[0] + '" stop-color="' + s[1] + '" stop-opacity="' + s[2] + '"/>'; }).join('');
+        }
+        function radial(id, r, list) {
+            return '<radialGradient id="' + id + '" gradientUnits="userSpaceOnUse" cx="' + X + '" cy="' + Y + '" r="' + r + '">' + stops(list) + '</radialGradient>';
         }
         for (var i = 0; i < slots.length; i++) {
-            var t = THEMES[i], c = t[2], rays = '';
-            for (var k = 0; k < 36; k++) {   // 太さと長さを不ぞろいにした光の筋
-                var a = k * 10 + (k * 7 % 5 - 2) * 1.6, w = .5 + (k * 13 % 7) * .3, len = 600 + (k * 29 % 11) * 90;
-                rays += 'M1600 660L' + pt(a - w, len) + 'L' + pt(a + w, len) + 'Z';
-            }
-            slots[i].innerHTML = '<defs>' + grad('ns-sky' + i, t[0]) +
-                grad('ns-ray' + i, [[.08, '#FFF3C4', 1], [.3, t[1], .6], [1, t[1], 0]], ' gradientUnits="userSpaceOnUse" cx="1600" cy="660" r="1400"') +
-                grad('ns-bloom' + i, [[.36, '#FFF0B8', .95], [.55, '#FFC15A', .45], [1, '#FF9A4A', 0]]) +
-                grad('ns-disc' + i, [[0, c[0], 1], [.5, c[1], 1], [.82, c[2], 1], [1, c[3], 1]]) + '</defs>' +
-                '<circle class="ns-sky" cx="1600" cy="720" r="1500" fill="url(#ns-sky' + i + ')"/>' +
-                '<path class="ns-rays" d="' + rays + '" fill="url(#ns-ray' + i + ')"/>' +
-                '<g class="ns-sun"><circle cx="1600" cy="660" r="380" fill="url(#ns-bloom' + i + ')"/><circle cx="1600" cy="660" r="140" fill="url(#ns-disc' + i + ')"/></g>';
+            var t = THEMES[i], c = t.ray;
+            slots[i].innerHTML = '<defs><linearGradient id="ns-sky' + i + '" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1278">' + stops(t.sky) + '</linearGradient>' +
+                radial('ns-beam' + i, 1400, [[0, '#FFFBE0', 1], [.25, c, .65], [1, c, 0]]) +
+                radial('ns-spike' + i, 900, [[0, '#FFFFFF', 1], [.1, '#FFF4BE', 1], [.35, c, .7], [1, c, 0]]) +
+                radial('ns-core' + i, 130, [[0, '#FFFFFF', 1], [.2, '#FFF6C0', .95], [.45, c, .45], [1, c, 0]]) +
+                radial('ns-rimg' + i, 200, [[0, '#FFFFFF', 1], [.5, '#FFD878', .9], [1, c, 0]]) +
+                '<radialGradient id="ns-hz' + i + '">' + stops([[0, '#FFF8D8', 1], [.3, c, .65], [1, c, 0]]) + '</radialGradient></defs>' +
+                '<rect class="ns-sky" width="2360" height="1278" fill="url(#ns-sky' + i + ')"/>' +
+                '<g class="ns-rays">' + BEAMS.map(function (b) {
+                    return '<path d="M' + X + ' ' + Y + 'L' + pt(b[0] - b[1], b[2]) + 'L' + pt(b[0] + b[1], b[2]) + 'Z" fill="url(#ns-beam' + i + ')" opacity="' + b[3] + '"/>';
+                }).join('') + '</g>' +
+                '<g class="ns-sun"><ellipse cx="' + X + '" cy="' + Y + '" rx="520" ry="130" fill="url(#ns-hz' + i + ')"/><circle cx="' + X + '" cy="' + Y + '" r="52" fill="#FFFDF0"/></g>';
+            var front = document.createElementNS(NS, 'g');
+            front.setAttribute('class', 'fuji-sun');
+            front.innerHTML = '<polyline class="ns-rim" fill="none" stroke="url(#ns-rimg' + i + ')" stroke-width="5" stroke-linejoin="round" points="' +
+                t.edge.map(function (y, n) { return (1440 + n * 16) + ',' + y; }).join(' ') + '"/>' +
+                '<g class="ns-burst"><path fill="url(#ns-spike' + i + ')" d="' + SPIKES.map(function (s) {
+                    return 'M' + pt(s[0] + 90, s[2]) + 'L' + pt(s[0], s[1]) + 'L' + pt(s[0] - 90, s[2]) + 'Z';
+                }).join('') + '"/><circle cx="' + X + '" cy="' + Y + '" r="130" fill="url(#ns-core' + i + ')"/></g>';
+            slots[i].parentNode.appendChild(front);
         }
         sunLayer.classList.toggle('sun-off', !on);
-    }
-
-    // 掲示板向けの初みくじ(1日1回。結果はコピーしてスレに貼れる)
-    function initOmikuji() {
-        var KUJI = [['大吉', '思わぬ大盛況', '早くて温かい', '今こそ好機'], ['中吉', 'こまめが実る', 'よき相手あり', '得意な話題を'],
-            ['小吉', '挨拶が縁を呼ぶ', '気長に待てば来る', 'まず参加から'], ['吉', '読み返せば吉', 'お礼で弾む', '題は分かりやすく'],
-            ['末吉', '焦らずじっくり', '後から伸びる', '春を待つもよし']];
-        var draw = banner.querySelector('.nb-draw'), copy = banner.querySelector('.nb-copy'), slip = banner.querySelector('.nb-slip');
-        var text = '';
-        function today() { var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
-        function show(i) {
-            var k = KUJI[i];
-            slip.innerHTML = '<strong>' + k[0] + '</strong><div>書込　' + k[1] + '</div><div>返信　' + k[2] + '</div><div>スレ立て　' + k[3] + '</div>';
-            text = '【' + nyYear + '年の初みくじ】' + k[0] + '／書込:' + k[1] + '／返信:' + k[2] + '／スレ立て:' + k[3];
-            slip.hidden = false; copy.hidden = false; draw.hidden = true;
-        }
-        draw.addEventListener('click', function () {
-            var i = Math.floor(Math.random() * KUJI.length);
-            try { localStorage.setItem('talk_ch_omikuji', today() + ':' + i); } catch (e) {}
-            show(i);
-        });
-        copy.addEventListener('click', function () {
-            function manual() { window.prompt('コピーしてください', text); }
-            if (!navigator.clipboard) return manual();
-            navigator.clipboard.writeText(text).then(function () { copy.textContent = 'コピーしました'; }, manual);
-        });
-        try {
-            var saved = (localStorage.getItem('talk_ch_omikuji') || '').split(':');
-            if (saved[0] === today() && KUJI[saved[1]]) show(+saved[1]);
-        } catch (e) {}
     }
 
     function initBanner() {
@@ -176,9 +166,8 @@
         banner.hidden = !on;
         banner.setAttribute('aria-label', nyYear + '年 新年');
         banner.innerHTML = '<div class="nb-greet"><div class="nb-title">謹賀新年</div><div>令和' + ('元二三四五六七八九十'.charAt(nyYear - 2019) || nyYear - 2018) + '年　' + stem + eto + '</div></div>' +
-            '<div class="nb-omikuji"><div class="nb-slip" hidden></div><button type="button" class="nb-draw">初みくじを引く</button><button type="button" class="nb-copy" hidden>結果をコピー</button></div>';
+            '<a class="season-page-link nb-link" href="/newyear">新年特設ページで初みくじ →</a>';
         hero.insertBefore(banner, hero.firstChild);
-        initOmikuji();
         initSunrise();
         // カウントダウンはクリスマスと同じ場所(Welcomeの右)に、枠なしの大きな文字で出す
         var box = document.getElementById('season-countdown'), nums = [];
