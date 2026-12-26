@@ -49,8 +49,8 @@ button { font: inherit; padding: 10px 28px; border: 0; border-radius: 3px; backg
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .tube.shake, .slip { animation: none; } }
 </style>
-<link rel="stylesheet" href="/static/season.css?v=20261226g">
-<script src="/static/season.js?v=20261226g"></script>
+<link rel="stylesheet" href="/static/season.css?v=20261226h">
+<script src="/static/season.js?v=20261226h"></script>
 </head>
 <body>
 <script src="/static/fuji.js?v=20261226g"></script>
@@ -62,6 +62,7 @@ button { font: inherit; padding: 10px 28px; border: 0; border-radius: 3px; backg
 <h1>新年特設ページ</h1>
 <div class="lobby-hero"><div class="season-countdown" id="season-countdown" role="timer" aria-label="カウントダウン"></div></div>
 {% if can_draw %}
+<p id="term" hidden>初みくじを引けるのは1月1日から7日までです。</p>
 <div class="tube" id="tube" aria-hidden="true">おみくじ</div>
 <button type="button" id="draw">初みくじを引く</button>
 <div class="slip" id="slip" aria-live="polite" hidden></div>
@@ -76,6 +77,9 @@ button { font: inherit; padding: 10px 28px; border: 0; border-radius: 3px; backg
         ['スレ立て', '今こそ好機', '題は分かりやすく', 'まず参加から']];
     var KEY = 'talk_ch_omikuji2', today = new Date().toDateString(), text = '';
     function $(id) { return document.getElementById(id); }
+    // 引けるのは日本時間の1月1日〜7日だけ
+    function inTerm() { var d = new Date(Date.now() + 9 * 36e5); return d.getUTCMonth() === 0 && d.getUTCDate() <= 7; }
+    function end() { $('tube').hidden = $('draw').hidden = $('slip').hidden = $('copy').hidden = true; $('term').hidden = false; }
     function show(r, n) {
         var lines = ITEMS.map(function (it, k) { return it[0] + '　' + it[1 + Math.min(2, RANKS[r][1] + ((n + k * 3) % 5 === 0 ? 1 : 0))]; });
         $('slip').innerHTML = '<div>第' + n + '番</div><strong>' + RANKS[r][0] + '</strong>' + lines.map(function (l) { return '<div>' + l + '</div>'; }).join('');
@@ -84,6 +88,7 @@ button { font: inherit; padding: 10px 28px; border: 0; border-radius: 3px; backg
         $('draw').hidden = $('tube').hidden = true;
     }
     $('draw').onclick = function () {
+        if (!inTerm()) return end();
         var x = Math.random() * 100, r = 0, n = 1 + Math.floor(Math.random() * 100);
         while (r < RANKS.length - 1 && x >= RANKS[r][2]) x -= RANKS[r++][2];
         try { localStorage.setItem(KEY, JSON.stringify([today, r, n])); } catch (e) {}
@@ -97,14 +102,15 @@ button { font: inherit; padding: 10px 28px; border: 0; border-radius: 3px; backg
         if (!navigator.clipboard) return fail();
         navigator.clipboard.writeText(text).then(function () { b.textContent = 'コピーしました'; }, fail);
     };
-    try {
+    if (!inTerm()) end();
+    else try {
         var v = JSON.parse(localStorage.getItem(KEY));
         if (v && v[0] === today && RANKS[v[1]]) show(v[1], Number(v[2]));
     } catch (e) {}
 })();
 </script>
 {% else %}
-<p>初みくじは元日の0時から引けます。0時を過ぎたら、このページを読み込み直してください。</p>
+<p>初みくじを引けるのは1月1日0時から7日までです。元日を迎えたら、このページを読み込み直してください。</p>
 {% endif %}
 {% endif %}
 </main>
