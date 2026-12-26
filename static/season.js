@@ -8,7 +8,7 @@
     // ★ 表示する期間(月日を MMDD の数字で)
     var XMAS_START = 1125, XMAS_END = 1225;   // クリスマス演出
     var NY_START = 1226, NY_END = 107;        // 新年演出(12/26〜1/7(松の内)。年をまたぐ)
-    var PAGE_START = 1201, PAGE_END = 1226;   // 特設ページ(/season)の期間。app.py の SEASON_OPEN_MD / SEASON_CLOSE_MD と合わせる
+    var PAGE_START = 1201, PAGE_END = 1225;   // 特設ページ(/season)の期間。app.py の SEASON_OPEN_MD / SEASON_CLOSE_MD と合わせる
     var KEY = 'talk_ch_season';
     var OLD_KEY = 'talk_ch_xmas';   // 旧名(ファイル名変更前に押したON/OFFを引き継ぐ)
 
@@ -307,7 +307,7 @@
 
         // ロビーの特設ページへのリンク(期間中だけ表示。ON/OFFボタンとは無関係)
         var pl = document.getElementById('season-link');
-        if (pl && ((fm && season === 'xmas') || (!fm && v0 >= PAGE_START && v0 <= PAGE_END))) pl.hidden = false;
+        if (pl && season === 'xmas' && (fm || (v0 >= PAGE_START && v0 <= PAGE_END))) pl.hidden = false;
 
         resize();
         buildGarland();
