@@ -1,6 +1,6 @@
 /* talk-ch 季節演出(クリスマス → 新年)
    - 期間内だけ自動で有効。ユーザーは左下のボタンで切り替え可(localStorageに保存)
-   - 新年: 配色・見出しの一言・おみくじ(飾りや降る演出はなし)(1日1回)。&done=1 で年明け後の表示を確認できる
+   - 新年: 初日の出バナー(カウントダウン・掲示板向け初みくじ)(1日1回)。&done=1 で年明け後の表示を確認できる
    - 確認用: URLに ?season=xmas (クリスマス) / ?season=newyear (新年) を付けると期間外でも表示 */
 (function () {
     'use strict';
@@ -97,37 +97,87 @@
         if (ctx) ctx.clearRect(0, 0, W, H);
     }
 
-    // おみくじ(1日1回。結果はこの端末に保存し、同じ日は同じ結果)
-    function initOmikuji(box) {
-        var KUJI = [['大吉', '新しいことを始めるのに良い一年。'], ['中吉', 'こつこつ続けたことが実ります。'],
-            ['小吉', '身近なところに良い出会いがあります。'], ['吉', '焦らず進めば道が開けます。'],
-            ['末吉', '後半にかけて運気が上がります。']];
-        var d = new Date(), day = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
-        var year = document.createElement('div');
-        year.className = 'xc-year';
-        year.textContent = '令和' + (nyYear - 2018) + '年　' + stem + eto;
-        box.appendChild(year);
-        var wrap = document.createElement('div');
-        wrap.className = 'xc-omikuji';
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.textContent = 'おみくじを引く';
-        var out = document.createElement('p');
-        out.setAttribute('aria-live', 'polite');
-        function show(i) {
-            b.hidden = true;
-            out.textContent = KUJI[i][0] + '　' + KUJI[i][1];
+    // 新年: ロビー上部の「初日の出」バナー。年明けまでは夜空とカウントダウン、年が明けると日が昇る
+    var banner = null;
+    function bannerArt() {
+        var sea = '', stars = '', i, r, x;
+        for (r = 0; r < 6; r++) for (x = -480 + (r % 2) * 24; x <= 744; x += 48)
+            sea += '<g transform="translate(' + x + ' ' + (262 + r * 12) + ')"><circle r="24"/><circle r="16"/><circle r="8"/></g>';
+        for (i = 0; i < 60; i++)
+            stars += '<circle cx="' + (-480 + (i * 137) % 1200) + '" cy="' + (8 + (i * 53) % 150) + '" r="' + (i % 5 ? 1 : 1.8) + '"/>';
+        function sky(cls, a, b) {
+            return '<linearGradient id="nb-' + cls + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + a + '"/><stop offset=".85" stop-color="' + b + '"/></linearGradient>' +
+                '<rect class="' + cls + '" x="-480" width="1200" height="300" fill="url(#nb-' + cls + ')"/>';
         }
-        b.addEventListener('click', function () {
+        var fuji = 'M300 264C410 226 465 150 496 100Q520 90 544 100C575 150 630 226 740 264Z';
+        return '<svg viewBox="-480 0 1200 300" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">' +
+            sky('night', '#0B1233', '#3A3566') + sky('dawn', '#FFF7E0', '#F4A95F') +
+            '<g class="stars" fill="#FBEBB8">' + stars + '</g>' +
+            '<g class="sun"><circle cx="520" cy="112" r="92" fill="#F6C453" opacity=".4"/><circle cx="520" cy="112" r="76" fill="#D9362B"/></g>' +
+            '<clipPath id="nb-fuji"><path d="' + fuji + '"/></clipPath><path d="' + fuji + '" fill="#223763"/>' +
+            '<path clip-path="url(#nb-fuji)" fill="#FDFCF8" d="M400 60H640V136L592 156L571 134L551 160L533 136L515 168L497 138L478 158L459 134L442 152L400 136Z"/>' +
+            '<g fill="#E9C66B"><rect x="390" y="214" width="150" height="11" rx="5.5"/><rect x="430" y="225" width="170" height="11" rx="5.5"/>' +
+            '<rect x="585" y="58" width="100" height="10" rx="5"/><rect x="625" y="68" width="130" height="10" rx="5"/><rect x="560" y="208" width="180" height="11" rx="5.5"/></g>' +
+            '<g fill="#1B4A7A" stroke="#E8EEF5" stroke-width="1.6">' + sea + '</g></svg>';
+    }
+
+    // 掲示板向けの初みくじ(1日1回。結果はコピーしてスレに貼れる)
+    function initOmikuji() {
+        var KUJI = [['大吉', '思わぬ大盛況', '早くて温かい', '今こそ好機'], ['中吉', 'こまめが実る', 'よき相手あり', '得意な話題を'],
+            ['小吉', '挨拶が縁を呼ぶ', '気長に待てば来る', 'まず参加から'], ['吉', '読み返せば吉', 'お礼で弾む', '題は分かりやすく'],
+            ['末吉', '焦らずじっくり', '後から伸びる', '春を待つもよし']];
+        var draw = banner.querySelector('.nb-draw'), copy = banner.querySelector('.nb-copy'), slip = banner.querySelector('.nb-slip');
+        var text = '';
+        function today() { var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+        function show(i) {
+            var k = KUJI[i];
+            slip.innerHTML = '<strong>' + k[0] + '</strong><div>書込　' + k[1] + '</div><div>返信　' + k[2] + '</div><div>スレ立て　' + k[3] + '</div>';
+            text = '【' + nyYear + '年の初みくじ】' + k[0] + '／書込:' + k[1] + '／返信:' + k[2] + '／スレ立て:' + k[3];
+            slip.hidden = false; copy.hidden = false; draw.hidden = true;
+        }
+        draw.addEventListener('click', function () {
             var i = Math.floor(Math.random() * KUJI.length);
-            try { localStorage.setItem('talk_ch_omikuji', day + ':' + i); } catch (e) {}
+            try { localStorage.setItem('talk_ch_omikuji', today() + ':' + i); } catch (e) {}
             show(i);
         });
-        wrap.appendChild(b); wrap.appendChild(out); box.appendChild(wrap);
+        copy.addEventListener('click', function () {
+            function manual() { window.prompt('コピーしてください', text); }
+            if (!navigator.clipboard) return manual();
+            navigator.clipboard.writeText(text).then(function () { copy.textContent = 'コピーしました'; }, manual);
+        });
         try {
             var saved = (localStorage.getItem('talk_ch_omikuji') || '').split(':');
-            if (saved[0] === day && KUJI[saved[1]]) show(+saved[1]);
+            if (saved[0] === today() && KUJI[saved[1]]) show(+saved[1]);
         } catch (e) {}
+    }
+
+    function initBanner() {
+        var hero = document.querySelector('.lobby-hero');
+        if (!hero) return;
+        var font = document.createElement('link');
+        font.rel = 'stylesheet';
+        font.href = 'https://fonts.googleapis.com/css2?family=Yuji+Syuku&display=swap';
+        document.head.appendChild(font);
+        banner = document.createElement('section');
+        banner.id = 'season-banner';
+        banner.hidden = !on;
+        banner.setAttribute('aria-label', nyYear + '年 新年');
+        banner.innerHTML = '<div class="nb-scene">' + bannerArt() +
+            '<div class="nb-wait"><div class="nb-label">' + nyYear + 'まで</div><div class="nb-time"><b></b>日<span></span></div></div>' +
+            '<div class="nb-greet"><div class="nb-title">謹賀新年</div><div class="nb-year">令和' + ('元二三四五六七八九十'.charAt(nyYear - 2019) || nyYear - 2018) + '年　' + stem + eto + '<i>' + eto + '</i></div></div></div>' +
+            '<div class="nb-omikuji"><div class="nb-slip" hidden></div><button type="button" class="nb-draw">初みくじを引く</button><button type="button" class="nb-copy" hidden>結果をコピー</button></div>';
+        hero.insertBefore(banner, hero.firstChild);
+        initOmikuji();
+        var days = banner.querySelector('b'), hms = banner.querySelector('.nb-time span'), target = new Date(nyYear, 0, 1), timer;
+        function pad(n) { return n < 10 ? '0' + n : '' + n; }
+        function tick() {
+            var s = forceDone ? 0 : Math.ceil((target - new Date()) / 1000);
+            if (s <= 0) { clearInterval(timer); banner.classList.add('open'); setGreeting(); return; }
+            days.textContent = Math.floor(s / 86400);
+            hms.textContent = pad(Math.floor(s % 86400 / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60);
+        }
+        // 少し待ってから切り替えると、年明け後に開いた人にも日の出の動きが見える
+        setTimeout(function () { timer = setInterval(tick, 1000); tick(); }, 300);
     }
 
     // ヘッダーの一言(標準のクリスマス文言のときだけ差し替え、OFFで元に戻す)
@@ -170,34 +220,25 @@
     // ロビーのカウントダウン(クリスマス: 12/25 0:00まで / 新年: 1/1 0:00まで。過ぎたらメッセージに切り替え)
     function initCountdown() {
         var box = document.getElementById('season-countdown');
-        if (!box) return;
+        if (!box || ny) return;   // 新年はバナー側で表示
         var label = box.querySelector('.xc-label');
         var time = box.querySelector('.xc-time');
         var days = box.querySelector('.xc-days');
         var hms = box.querySelector('.xc-hms');
-        var wasDone = null;
         function pad(n) { return n < 10 ? '0' + n : '' + n; }
         function tick() {
             if (!on || document.hidden) return;
             var now = new Date();
-            var target = ny
-                ? new Date(now.getMonth() >= 6 ? now.getFullYear() + 1 : now.getFullYear(), 0, 1, 0, 0, 0)
-                : new Date(now.getFullYear(), 11, 25, 0, 0, 0);
-            var diff = forceDone ? 0 : target - now;
+            var target = new Date(now.getFullYear(), 11, 25, 0, 0, 0);
+            var diff = target - now;
             box.classList.toggle('is-done', diff <= 0);
             if (diff <= 0) {
-                label.textContent = ny ? '謹賀新年' : 'Merry Christmas!';
+                label.textContent = 'Merry Christmas!';
                 time.hidden = true;
-                if (ny && wasDone !== true) {
-                    if (!box.querySelector('.xc-omikuji')) initOmikuji(box);
-                    setGreeting();
-                }
-                wasDone = true;
                 return;
             }
-            wasDone = false;
             var s = Math.floor(diff / 1000);
-            label.textContent = ny ? 'お正月まで' : 'クリスマスまで';
+            label.textContent = 'クリスマスまで';
             time.hidden = false;
             days.textContent = Math.floor(s / 86400);
             hms.textContent = pad(Math.floor(s % 86400 / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60);
@@ -218,6 +259,7 @@
         root.classList.toggle('ny', on && ny);
         garland.hidden = !on || ny;
         cv.hidden = !on || ny;
+        if (banner) banner.hidden = !on;
         btn.classList.toggle('off', !on);
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
         if (on) startSnow(); else stopSnow();
@@ -255,6 +297,7 @@
         placeButton();
         apply();
         initCountdown();
+        if (ny) initBanner();
 
         btn.addEventListener('click', function () {
             on = !on;
