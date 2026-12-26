@@ -121,13 +121,9 @@ html.season .season-countdown {
 
 /* ---- 新年: 背景の富士山と初日の出 ---- */
 html.season.ny .season-countdown { display: none; }
-#season-sunrise { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
-#season-sunrise[hidden] { display: none; }
-#season-sunrise svg { position: absolute; max-width: none; }
-#season-sunrise .dk, html[data-theme="dark"] #season-sunrise .lt { display: none; }
-html[data-theme="dark"] #season-sunrise .dk { display: inline; }
-#season-sunrise .ns-sun { opacity: 0; transform: translateY(460px); transition: transform 5s cubic-bezier(.2,.7,.3,1), opacity 1.5s; }
-#season-sunrise.open .ns-sun { opacity: 1; transform: none; }
+#fuji-bg .ns-sun { opacity: 0; transform: translateY(460px); transition: transform 5s cubic-bezier(.2,.7,.3,1), opacity 1.5s; }
+#fuji-bg.open .ns-sun { opacity: 1; transform: none; }
+#fuji-bg.sun-off .fuji-sun { display: none; }
 #season-banner { margin: 0 0 16px; color: var(--text); text-shadow: var(--text-halo, none); font-family: "Yuji Syuku", "Hiragino Mincho ProN", "Yu Mincho", serif; }
 #season-banner[hidden], #season-banner [hidden] { display: none; }
 .nb-label { font-size: 28px; margin-right: 14px; }
@@ -141,5 +137,5 @@ html[data-theme="dark"] #season-sunrise .dk { display: inline; }
 .nb-omikuji button { margin-right: 8px; padding: 9px 22px; border: 0; border-radius: 4px; background: #A8232B; color: #fff; font: inherit; text-shadow: none; cursor: pointer; }
 .nb-slip { writing-mode: vertical-rl; width: max-content; height: 15em; margin: 0 0 12px; padding: 14px 16px; line-height: 2.1; background: #FFFDF6; color: #231815; border: 3px double #B7282E; text-shadow: none; font-size: 16px; }
 .nb-slip strong { display: block; font-size: 38px; font-weight: 400; color: #B7282E; text-align: center; margin-left: 10px; }
-@media (prefers-reduced-motion: reduce) { #season-sunrise .ns-sun { transition: none; } }
-@media print { #season-banner, #season-sunrise { display: none; } }
+@media (prefers-reduced-motion: reduce) { #fuji-bg .ns-sun { transition: none; } }
+@media print { #season-banner { display: none; } }
