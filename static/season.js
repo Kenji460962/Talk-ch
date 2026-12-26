@@ -103,9 +103,33 @@
         sunLayer = document.getElementById('fuji-bg');
         if (!sunLayer) return;
         var slots = sunLayer.querySelectorAll('.fuji-sun');
+        // [空の朝焼け(中心→外), 光の筋の色, お日様(中心→縁)]  0=ライト 1=ダーク
+        var THEMES = [
+            [[[0, '#FFC56B', .9], [.25, '#FFB48C', .6], [.6, '#F6C3D4', .3], [1, '#E5EEF7', 0]], '#FFB52E', ['#FFF6CF', '#FFCB4A', '#FF8A2A', '#EC4A2C']],
+            [[[0, '#FFB45A', .8], [.2, '#E8682F', .5], [.5, '#80294A', .32], [1, '#24184A', 0]], '#FFD27A', ['#FFFDF0', '#FFE7A0', '#FFAD42', '#FF6A34']]
+        ];
+        function grad(id, stops, extra) {
+            return '<radialGradient id="' + id + '"' + (extra || '') + '>' + stops.map(function (s) {
+                return '<stop offset="' + s[0] + '" stop-color="' + s[1] + '" stop-opacity="' + s[2] + '"/>';
+            }).join('') + '</radialGradient>';
+        }
+        function pt(deg, len) {
+            var a = deg * Math.PI / 180;
+            return (1600 + Math.cos(a) * len).toFixed(1) + ' ' + (660 + Math.sin(a) * len).toFixed(1);
+        }
         for (var i = 0; i < slots.length; i++) {
-            slots[i].innerHTML = '<defs><radialGradient id="ns-glow' + i + '"><stop offset=".5" stop-color="#FFC45C" stop-opacity=".7"/><stop offset="1" stop-color="#FFC45C" stop-opacity="0"/></radialGradient></defs>' +
-                '<g class="ns-sun"><circle cx="1600" cy="655" r="290" fill="url(#ns-glow' + i + ')"/><circle cx="1600" cy="655" r="165" fill="#DB4332"/></g>';
+            var t = THEMES[i], c = t[2], rays = '';
+            for (var k = 0; k < 36; k++) {   // 太さと長さを不ぞろいにした光の筋
+                var a = k * 10 + (k * 7 % 5 - 2) * 1.6, w = .5 + (k * 13 % 7) * .3, len = 600 + (k * 29 % 11) * 90;
+                rays += 'M1600 660L' + pt(a - w, len) + 'L' + pt(a + w, len) + 'Z';
+            }
+            slots[i].innerHTML = '<defs>' + grad('ns-sky' + i, t[0]) +
+                grad('ns-ray' + i, [[.08, '#FFF3C4', 1], [.3, t[1], .6], [1, t[1], 0]], ' gradientUnits="userSpaceOnUse" cx="1600" cy="660" r="1400"') +
+                grad('ns-bloom' + i, [[.36, '#FFF0B8', .95], [.55, '#FFC15A', .45], [1, '#FF9A4A', 0]]) +
+                grad('ns-disc' + i, [[0, c[0], 1], [.5, c[1], 1], [.82, c[2], 1], [1, c[3], 1]]) + '</defs>' +
+                '<circle class="ns-sky" cx="1600" cy="720" r="1500" fill="url(#ns-sky' + i + ')"/>' +
+                '<path class="ns-rays" d="' + rays + '" fill="url(#ns-ray' + i + ')"/>' +
+                '<g class="ns-sun"><circle cx="1600" cy="660" r="380" fill="url(#ns-bloom' + i + ')"/><circle cx="1600" cy="660" r="140" fill="url(#ns-disc' + i + ')"/></g>';
         }
         sunLayer.classList.toggle('sun-off', !on);
     }
@@ -151,19 +175,25 @@
         banner.id = 'season-banner';
         banner.hidden = !on;
         banner.setAttribute('aria-label', nyYear + '年 新年');
-        banner.innerHTML = '<div class="nb-wait"><span class="nb-label">' + nyYear + 'まで</span><span class="nb-time"><b></b>日 <span></span></span></div>' +
-            '<div class="nb-greet"><div class="nb-title">謹賀新年</div><div>令和' + ('元二三四五六七八九十'.charAt(nyYear - 2019) || nyYear - 2018) + '年　' + stem + eto + '</div></div>' +
+        banner.innerHTML = '<div class="nb-greet"><div class="nb-title">謹賀新年</div><div>令和' + ('元二三四五六七八九十'.charAt(nyYear - 2019) || nyYear - 2018) + '年　' + stem + eto + '</div></div>' +
             '<div class="nb-omikuji"><div class="nb-slip" hidden></div><button type="button" class="nb-draw">初みくじを引く</button><button type="button" class="nb-copy" hidden>結果をコピー</button></div>';
         hero.insertBefore(banner, hero.firstChild);
         initOmikuji();
         initSunrise();
-        var days = banner.querySelector('b'), hms = banner.querySelector('.nb-time span'), target = new Date(nyYear, 0, 1), timer;
+        // カウントダウンはクリスマスと同じ場所(Welcomeの右)に、枠なしの大きな文字で出す
+        var box = document.getElementById('season-countdown'), nums = [];
+        if (box) {
+            box.classList.add('nc');
+            box.innerHTML = '<div class="nc-label">' + nyYear + '年まで、あと</div><div class="nc-time"><span class="nc-day"><b></b>日</span><span><b></b>時間</span><span><b></b>分</span><span><b></b>秒</span></div>';
+            nums = box.querySelectorAll('b');
+        }
+        var target = new Date(nyYear, 0, 1), timer;
         function pad(n) { return n < 10 ? '0' + n : '' + n; }
         function tick() {
             var s = forceDone ? 0 : Math.ceil((target - new Date()) / 1000);
-            if (s <= 0) { clearInterval(timer); banner.classList.add('open'); if (sunLayer) sunLayer.classList.add('open'); setGreeting(); return; }
-            days.textContent = Math.floor(s / 86400);
-            hms.textContent = pad(Math.floor(s % 86400 / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60);
+            if (s <= 0) { clearInterval(timer); banner.classList.add('open'); if (box) box.hidden = true; if (sunLayer) sunLayer.classList.add('open'); setGreeting(); return; }
+            var v = [Math.floor(s / 86400), pad(Math.floor(s % 86400 / 3600)), pad(Math.floor(s % 3600 / 60)), pad(s % 60)];
+            for (var i = 0; i < nums.length; i++) nums[i].textContent = v[i];
         }
         // 少し待ってから切り替えると、年明け後に開いた人にも日の出の動きが見える
         setTimeout(function () { timer = setInterval(tick, 1000); tick(); }, 300);
