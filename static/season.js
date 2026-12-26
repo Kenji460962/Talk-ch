@@ -1,6 +1,6 @@
 /* talk-ch 季節演出(クリスマス → 新年)
    - 期間内だけ自動で有効。ユーザーは左下のボタンで切り替え可(localStorageに保存)
-   - 新年: しめ縄・梅の花・年明けの花吹雪・おみくじ(1日1回)。&done=1 で年明け後の表示を確認できる
+   - 新年: 配色・見出しの一言・おみくじ(飾りや降る演出はなし)(1日1回)。&done=1 で年明け後の表示を確認できる
    - 確認用: URLに ?season=xmas (クリスマス) / ?season=newyear (新年) を付けると期間外でも表示 */
 (function () {
     'use strict';
@@ -14,7 +14,6 @@
 
     var root = document.documentElement;
     var ICON_TREE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5Q15.5 7 16.5 9.5H15Q19 13 20 15.5H18.5Q22 18.5 22.5 21H1.5Q2 18.5 5.5 15.5H4Q5 13 9 9.5H7.5Q8.5 7 12 2.5Z"/><rect x="10.7" y="21" width="2.6" height="2.5" rx="0.6"/></svg>';
-    var ICON_KAGAMI = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6" r="3.2"/><path d="M12 3Q14 .5 17 1.5Q15 4 12 3Z"/><ellipse cx="12" cy="11.8" rx="6" ry="3"/><ellipse cx="12" cy="16.6" rx="8.5" ry="3.3"/><path d="M5 20.5H19L17.5 23.5H6.5Z"/></svg>';
 
     var now0 = new Date();
     var v0 = (now0.getMonth() + 1) * 100 + now0.getDate();
@@ -57,31 +56,8 @@
         W = window.innerWidth; H = window.innerHeight;
         cv.width = W; cv.height = H;
         var n = Math.max(16, Math.min(40, Math.round(W * H / 32000)));
-        if (ny) n = Math.round(n * 0.6);   // 梅は控えめに
         while (flakes.length < n) flakes.push(newFlake(true));
         if (flakes.length > n) flakes.length = n;
-    }
-
-    // 梅: 5枚の花びら。4つに1つは紅梅、残りは小さな金箔
-    function ume(f, t, i) {
-        ctx.beginPath();
-        if (i % 3) {
-            ctx.fillStyle = 'rgba(201,162,39,0.6)';
-            ctx.fillRect(f.x, f.y, f.r, f.r);
-            return;
-        }
-        var a0 = t / 2500 + f.ph, s = 1.4 + f.r * 0.7;
-        for (var k = 0; k < 5; k++) {
-            var a = a0 + k * 1.2566, px = f.x + Math.cos(a) * s, py = f.y + Math.sin(a) * s;
-            ctx.moveTo(px + s * 0.75, py);
-            ctx.arc(px, py, s * 0.75, 0, 6.2832);
-        }
-        ctx.fillStyle = i % 4 ? 'rgba(232,120,140,0.7)' : 'rgba(190,45,70,0.65)';
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(f.x, f.y, s * 0.4, 0, 6.2832);
-        ctx.fillStyle = '#E8C25A';
-        ctx.fill();
     }
 
     function frame(t) {
@@ -96,15 +72,12 @@
             f.y += f.vy * dt;
             f.x += Math.sin(t / 1000 * 0.8 + f.ph) * f.sw * dt;
             if (f.y > H + 10) {
-                if (f.once) { flakes.splice(i--, 1); continue; }
                 flakes[i] = f = newFlake(false);
             }
             if (f.x < -10) f.x = W + 10; else if (f.x > W + 10) f.x = -10;
-            if (ny) { ume(f, t, i); continue; }
             ctx.moveTo(f.x + f.r, f.y);
             ctx.arc(f.x, f.y, f.r, 0, 6.2832);
         }
-        if (ny) return;
         // 明るい背景でも見えるよう薄い縁取り付き
         ctx.fillStyle = 'rgba(255,255,255,0.92)';
         ctx.strokeStyle = 'rgba(100,130,170,0.5)';
@@ -114,7 +87,7 @@
     }
 
     function startSnow() {
-        if (raf || reduce || document.hidden) return;
+        if (ny || raf || reduce || document.hidden) return;   // 新年は降る演出なし
         last = 0;
         raf = requestAnimationFrame(frame);
     }
@@ -122,44 +95,6 @@
         if (raf) cancelAnimationFrame(raf);
         raf = 0;
         if (ctx) ctx.clearRect(0, 0, W, H);
-    }
-
-    // 新年: しめ飾り1つ(太い藁縄・紙垂・藁の下がり・裏白と橙)
-    function buildShimenawa() {
-        var rope = 'M14 26C90 4 270 4 346 26C270 54 90 54 14 26Z';
-        var twist = '', tassel = '', shide = '';
-        for (var x = 0; x < 370; x += 17) twist += 'M' + x + ' 6Q' + (x - 2) + ' 30 ' + (x - 24) + ' 52';
-        [100, 260].forEach(function (cx) {
-            for (var k = -3; k <= 3; k++) tassel += 'M' + (cx + k) + ' 42L' + (cx + k * 4) + ' ' + (82 - Math.abs(k) * 2);
-        });
-        [62, 139, 207, 284].forEach(function (cx) {
-            shide += '<path transform="translate(' + (cx - 9) + ' 37)" d="M5 0H13V11H19V24H15V39H5V28H9V26H1V13H5Z" fill="#fff" stroke="#6F6A62" stroke-width="1.2" stroke-linejoin="round"/>';
-        });
-        garland.innerHTML = '<svg viewBox="0 0 360 96" aria-hidden="true">' +
-            '<defs><clipPath id="season-rope"><path d="' + rope + '"/></clipPath></defs>' +
-            '<path d="M14 26L2 16M14 26L0 27M14 26L4 37M346 26L358 16M346 26L360 27M346 26L356 37" stroke="#B89A55" stroke-width="2.5" stroke-linecap="round"/>' +
-            '<path d="' + tassel + '" stroke="#C2A35C" stroke-width="2" stroke-linecap="round"/>' +
-            '<path d="' + rope + '" fill="#DCC17C"/>' +
-            '<path d="' + twist + '" clip-path="url(#season-rope)" fill="none" stroke="#9C7E3E" stroke-width="3"/>' +
-            '<path d="' + rope + '" fill="none" stroke="#8C7038" stroke-width="1.5"/>' +
-            shide +
-            // 裏白(左右に垂れる葉)と橙
-            '<path d="M180 46Q150 48 140 76Q168 74 180 52Q192 74 220 76Q210 48 180 46Z" fill="#3F6B45"/>' +
-            '<path d="M180 48Q158 56 145 73M180 48Q202 56 215 73" fill="none" stroke="#A9C4A0" stroke-width="1.2"/>' +
-            '<circle cx="180" cy="43" r="17" fill="#EE8A1D"/>' +
-            '<ellipse cx="174" cy="37" rx="5" ry="3.5" fill="#fff" opacity="0.35"/>' +
-            '<path d="M180 28Q188 17 199 22Q191 32 180 28Z" fill="#3F6B45"/>' +
-            '</svg>';
-    }
-
-    // 年が明けた瞬間の花吹雪(落ちきった分は増やさず消える)
-    function fubuki() {
-        if (!on || reduce) return;
-        for (var i = 0; i < 60; i++) {
-            var f = newFlake(false);
-            f.y = -Math.random() * H * 0.6; f.vy *= 2.5; f.once = true;
-            flakes.push(f);
-        }
     }
 
     // おみくじ(1日1回。結果はこの端末に保存し、同じ日は同じ結果)
@@ -208,7 +143,7 @@
 
     // クリスマス: 垂れ下がる電飾(100px幅のSVGを横に並べる)
     function buildGarland() {
-        if (ny) { buildShimenawa(); return; }
+        if (ny) return;   // 新年は上端の飾りなし
         var SEG = 100, n = Math.ceil(window.innerWidth / SEG) + 1;
         var colors = ['#ff4d4d', '#ffd54a', '#4cd964', '#4da6ff'];
         var ts = [0.13, 0.38, 0.63, 0.88];
@@ -254,10 +189,6 @@
                 label.textContent = ny ? '謹賀新年' : 'Merry Christmas!';
                 time.hidden = true;
                 if (ny && wasDone !== true) {
-                    // 開いたまま年越ししたら必ず打ち上げ。開いた時点で年明け後ならタブごとに1回
-                    var seen = false;
-                    try { seen = !!sessionStorage.getItem('talk_ch_fubuki'); sessionStorage.setItem('talk_ch_fubuki', '1'); } catch (e) {}
-                    if (wasDone === false || !seen || forceDone) fubuki();
                     if (!box.querySelector('.xc-omikuji')) initOmikuji(box);
                     setGreeting();
                 }
@@ -285,8 +216,8 @@
     function apply() {
         root.classList.toggle('season', on);
         root.classList.toggle('ny', on && ny);
-        garland.hidden = !on;
-        cv.hidden = !on;
+        garland.hidden = !on || ny;
+        cv.hidden = !on || ny;
         btn.classList.toggle('off', !on);
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
         if (on) startSnow(); else stopSnow();
@@ -306,13 +237,11 @@
         btn = document.createElement('button');
         btn.type = 'button';
         btn.id = 'season-toggle';
-        btn.innerHTML = ny ? ICON_KAGAMI : ICON_TREE;   // 絵文字ではなく、曲線で描いた単色のアイコン
+        btn.innerHTML = ny ? '正' : ICON_TREE;   // 絵文字ではなく、曲線で描いた単色のアイコン
         btn.title = (ny ? '新年' : 'クリスマス') + '演出 ON/OFF';
         btn.setAttribute('aria-label', (ny ? '新年' : 'クリスマス') + '演出のON/OFF');
 
-        var hero = ny && document.querySelector('.lobby-hero');
-        if (hero) hero.parentNode.insertBefore(garland, hero);
-        else if (!ny) document.body.appendChild(garland);
+        document.body.appendChild(garland);
         document.body.appendChild(cv);
         document.body.appendChild(btn);
         root.classList.add('has-season-toggle');   // とくちゃんのボタン(_mascot_helper.html)が左下で被らないよう目印を付ける
