@@ -115,10 +115,9 @@
               edge: [776,764,751,740,729,720,713,705,703,703,702,702,700,699,705,713,722,731,745,756,767,778] }
         ];
         // 空の光芒(山の後ろ): [角度, 幅(度), 長さ, 濃さ]
-        var BEAMS = [[188,2,1500,.55],[197,.6,900,.8],[209,3.4,1300,.3],[224,1,1100,.65],[238,3.8,800,.2],[251,.5,1000,.75],[263,2,650,.45],[281,.8,950,.8],[294,2.8,750,.25],[309,1.2,1200,.55],[322,.4,800,.85],[335,4,1100,.3],[351,1.6,900,.5]];
+        var BEAMS = [[197,2,850,.22],[229,2.5,950,.18],[268,3,650,.15],[307,2,900,.2],[343,3,850,.16]];
         // 山頂の光条(山の手前): [角度, 長さ, 根元の半幅]
-        var SPIKES = [[-4,980,7],[17,250,3],[33,420,4],[68,170,3],[112,300,3],[146,200,3],[176,900,7],[203,360,4],[229,640,5],[262,230,3],[291,480,4],[318,300,3],[339,560,5]];
-        for (var k = 0; k < 40; k++) SPIKES.push([k * 9 + k * 17 % 7, 60 + k * 31 % 13 * 12, 1.4]);
+        var SPIKES = [[-4,400,4],[176,400,4],[229,260,3],[291,230,3],[339,260,3]];
         function pt(deg, len) {
             var a = deg * Math.PI / 180;
             return (X + Math.cos(a) * len).toFixed(1) + ' ' + (Y + Math.sin(a) * len).toFixed(1);
@@ -136,19 +135,19 @@
                 radial('ns-spike' + i, 900, [[0, '#FFFFFF', 1], [.1, '#FFF4BE', 1], [.35, c, .7], [1, c, 0]]) +
                 radial('ns-core' + i, 130, [[0, '#FFFFFF', 1], [.2, '#FFF6C0', .95], [.45, c, .45], [1, c, 0]]) +
                 radial('ns-rimg' + i, 200, [[0, '#FFFFFF', 1], [.5, '#FFD878', .9], [1, c, 0]]) +
-                '<radialGradient id="ns-hz' + i + '">' + stops([[0, '#FFF8D8', 1], [.3, c, .65], [1, c, 0]]) + '</radialGradient></defs>' +
+                '<radialGradient id="ns-hz' + i + '">' + stops([[0, '#FFF8D8', 1], [.3, c, .65], [1, c, 0]]) + '</radialGradient><radialGradient id="ns-disk' + i + '">' + stops([[0, '#FFFFF4', 1], [.55, '#FFF0A8', 1], [1, '#FF9A2E', 1]]) + '</radialGradient></defs>' +
                 '<rect class="ns-sky" width="2360" height="1278" fill="url(#ns-sky' + i + ')"/>' +
                 '<g class="ns-rays">' + BEAMS.map(function (b) {
                     return '<path d="M' + X + ' ' + Y + 'L' + pt(b[0] - b[1], b[2]) + 'L' + pt(b[0] + b[1], b[2]) + 'Z" fill="url(#ns-beam' + i + ')" opacity="' + b[3] + '"/>';
                 }).join('') + '</g>' +
-                '<g class="ns-sun"><ellipse cx="' + X + '" cy="' + Y + '" rx="520" ry="130" fill="url(#ns-hz' + i + ')"/><circle cx="' + X + '" cy="' + Y + '" r="52" fill="#FFFDF0"/></g>';
+                '<g class="ns-sun"><ellipse cx="' + X + '" cy="' + Y + '" rx="520" ry="130" fill="url(#ns-hz' + i + ')"/><circle cx="' + X + '" cy="' + (Y - 35) + '" r="125" fill="url(#ns-disk' + i + ')"/></g>';
             var front = document.createElementNS(NS, 'g');
             front.setAttribute('class', 'fuji-sun');
-            front.innerHTML = '<polyline class="ns-rim" fill="none" stroke="url(#ns-rimg' + i + ')" stroke-width="5" stroke-linejoin="round" points="' +
+            front.innerHTML = '<polyline class="ns-rim" fill="none" stroke="url(#ns-rimg' + i + ')" stroke-width="3" stroke-linejoin="round" points="' +
                 t.edge.map(function (y, n) { return (1440 + n * 16) + ',' + y; }).join(' ') + '"/>' +
-                '<g class="ns-burst"><path fill="url(#ns-spike' + i + ')" d="' + SPIKES.map(function (s) {
+                '<g class="ns-burst"><path opacity=".45" fill="url(#ns-spike' + i + ')" d="' + SPIKES.map(function (s) {
                     return 'M' + pt(s[0] + 90, s[2]) + 'L' + pt(s[0], s[1]) + 'L' + pt(s[0] - 90, s[2]) + 'Z';
-                }).join('') + '"/><circle cx="' + X + '" cy="' + Y + '" r="130" fill="url(#ns-core' + i + ')"/></g>';
+                }).join('') + '"/><circle cx="' + X + '" cy="' + Y + '" r="130" opacity=".5" fill="url(#ns-core' + i + ')"/></g>';
             slots[i].parentNode.appendChild(front);
         }
         sunLayer.classList.toggle('sun-off', !on);
@@ -167,9 +166,12 @@
         banner.setAttribute('aria-label', nyYear + '年 新年');
         banner.innerHTML = '<div class="nb-greet"><div class="nb-title">謹賀新年</div><div>令和' + ('元二三四五六七八九十'.charAt(nyYear - 2019) || nyYear - 2018) + '年　' + stem + eto + '</div></div>' +
             '<a class="season-page-link nb-link" href="/newyear">新年特設ページで初みくじ →</a>';
-        hero.insertBefore(banner, hero.firstChild);
+        // Welcomeの見出し・説明・検索欄を崩さないよう、カウントダウンとバナーは一番下に置く
+        var cd = document.getElementById('season-countdown');
+        if (cd) hero.appendChild(cd);
+        hero.appendChild(banner);
         initSunrise();
-        // カウントダウンはクリスマスと同じ場所(Welcomeの右)に、枠なしの大きな文字で出す
+        // カウントダウンは枠なしの筆文字で出す
         var box = document.getElementById('season-countdown'), nums = [];
         if (box) {
             box.classList.add('nc');
