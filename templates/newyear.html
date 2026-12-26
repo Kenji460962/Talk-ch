@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>新年特設ページ | talk-ch</title>
+<link rel="icon" href="{{ url_for('static', path='favicon.webp') }}" type="image/webp">
+<script>
+try {
+    if (localStorage.getItem('talk_ch_theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+    var fs = parseFloat(localStorage.getItem('talk_ch_font_scale'));
+    if (fs >= 0.7 && fs <= 1.6) document.documentElement.style.setProperty('--fs-scale', fs);
+} catch (e) {}
+</script>
+<style>
+:root { --bg: #E5EEF7; --text: #111827; --text-muted: #334155; --text-halo: 0 0 4px #fff, 0 0 10px #fff; }
+html[data-theme="dark"] { --bg: #05101B; --text: #F3F4F6; --text-muted: #CBD5E1; --text-halo: 0 0 4px #05101B, 0 0 10px #05101B; }
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body { margin: 0; color: var(--text); font-family: "Yuji Syuku", "Hiragino Mincho ProN", "Yu Mincho", serif; font-size: calc(17px * var(--fs-scale, 1)); }
+        #fuji-bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; container-type: size; --fx: .5; --fy: .5; }
+        #fuji-bg svg {
+            position: absolute; display: block; max-width: none;
+            width: max(100cqw, 100cqh * 2360 / 1278);
+            height: max(100cqh, 100cqw * 1278 / 2360);
+            left: calc((100cqw - max(100cqw, 100cqh * 2360 / 1278)) * var(--fx));
+            top: calc((100cqh - max(100cqh, 100cqw * 1278 / 2360)) * var(--fy));
+        }
+        #fuji-bg .dk, html[data-theme="dark"] #fuji-bg .lt { display: none; }
+        html[data-theme="dark"] #fuji-bg .dk { display: block; }
+        @media print { #fuji-bg { display: none; } }
+main { max-width: 640px; margin: 0 auto; padding: 16px 16px 120px; text-align: center; text-shadow: var(--text-halo); }
+.home { display: block; text-align: left; color: inherit; }
+h1 { font-weight: 400; font-size: clamp(38px, 10vw, 58px); margin: 18px 0 6px; }
+#season-toggle, #season-banner .nb-link { display: none; }
+main .lobby-hero { border: 0 !important; }
+main #season-banner { display: flex; justify-content: center; }
+main .season-countdown.season-countdown.nc { width: 100%; text-align: center !important; }
+@media (max-width: 900px) { #fuji-bg { --fx: .7; --fy: .15; } }
+main .nc-time { justify-content: center; }
+.tube { display: flex; align-items: center; justify-content: center; writing-mode: vertical-rl; width: 96px; height: 180px; margin: 24px auto 16px; font-size: 30px; letter-spacing: .2em; color: #FBE8B0; text-shadow: none; background: linear-gradient(90deg, #5A1712, #B3372B 35%, #8E241C 70%, #4C120E); clip-path: polygon(18% 0, 82% 0, 100% 7%, 100% 93%, 82% 100%, 18% 100%, 0 93%, 0 7%); }
+.tube.shake { animation: shake .28s ease-in-out 5 alternate; }
+@keyframes shake { from { transform: rotate(-16deg) translateY(-8px); } to { transform: rotate(16deg) translateY(6px); } }
+button { font: inherit; padding: 10px 28px; border: 0; border-radius: 3px; background: #A8232B; color: #fff; cursor: pointer; }
+.slip { writing-mode: vertical-rl; margin: 24px auto 16px; width: max-content; max-width: 100%; height: 17em; padding: 16px 12px; line-height: 1.9; background: #FFFDF6; color: #231815; border: 3px double #B7282E; text-shadow: none; text-align: start; transform-origin: top; animation: unroll 1s ease-out; }
+.slip strong { font-weight: 400; font-size: 44px; color: #B7282E; margin: 0 8px; align-self: center; }
+@keyframes unroll { from { transform: scaleY(0); } }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .tube.shake, .slip { animation: none; } }
+</style>
+<link rel="stylesheet" href="/static/season.css?v=20261226g">
+<script src="/static/season.js?v=20261226g"></script>
+</head>
+<body>
+<script src="/static/fuji.js?v=20261226g"></script>
+<main>
+<a class="home" href="/">← 掲示板へ戻る</a>
+{% if closed %}
+<p>このページは期間限定です。</p>
+{% else %}
+<h1>新年特設ページ</h1>
+<div class="lobby-hero"><div class="season-countdown" id="season-countdown" role="timer" aria-label="カウントダウン"></div></div>
+{% if can_draw %}
+<div class="tube" id="tube" aria-hidden="true">おみくじ</div>
+<button type="button" id="draw">初みくじを引く</button>
+<div class="slip" id="slip" aria-live="polite" hidden></div>
+<button type="button" id="copy" hidden>結果をコピー</button>
+<script>
+(function () {
+    // [名前, 良さ(0=良 1=中 2=慎重), 出やすさ]  順番は神社本庁が例示する 大吉・吉・中吉・小吉・末吉・凶
+    var RANKS = [['大吉', 0, 17], ['吉', 0, 30], ['中吉', 1, 20], ['小吉', 1, 15], ['末吉', 1, 12], ['凶', 2, 6]];
+    var ITEMS = [['願望', '思いのまま叶う', '時はかかるが叶う', '焦らず時を待て'], ['待人', '早く来る', '遅いが来る', '便りを待て'],
+        ['失物', 'すぐ出る', '身近を探せ', '出にくい'], ['学問', '安心して励め', '努力が実る', '基礎を固めよ'],
+        ['書込', '大いに弾む', 'こまめが吉', '読み返してから'], ['返信', '温かい声あり', '気長に待て', 'お礼を忘れず'],
+        ['スレ立て', '今こそ好機', '題は分かりやすく', 'まず参加から']];
+    var KEY = 'talk_ch_omikuji2', today = new Date().toDateString(), text = '';
+    function $(id) { return document.getElementById(id); }
+    function show(r, n) {
+        var lines = ITEMS.map(function (it, k) { return it[0] + '　' + it[1 + Math.min(2, RANKS[r][1] + ((n + k * 3) % 5 === 0 ? 1 : 0))]; });
+        $('slip').innerHTML = '<div>第' + n + '番</div><strong>' + RANKS[r][0] + '</strong>' + lines.map(function (l) { return '<div>' + l + '</div>'; }).join('');
+        text = '【初みくじ】第' + n + '番 ' + RANKS[r][0] + '／' + lines.join('／').replace(/　/g, ':');
+        $('slip').hidden = $('copy').hidden = false;
+        $('draw').hidden = $('tube').hidden = true;
+    }
+    $('draw').onclick = function () {
+        var x = Math.random() * 100, r = 0, n = 1 + Math.floor(Math.random() * 100);
+        while (r < RANKS.length - 1 && x >= RANKS[r][2]) x -= RANKS[r++][2];
+        try { localStorage.setItem(KEY, JSON.stringify([today, r, n])); } catch (e) {}
+        this.disabled = true;
+        $('tube').classList.add('shake');
+        setTimeout(function () { show(r, n); }, 1500);
+    };
+    $('copy').onclick = function () {
+        var b = this;
+        function fail() { b.textContent = 'コピーできませんでした'; }
+        if (!navigator.clipboard) return fail();
+        navigator.clipboard.writeText(text).then(function () { b.textContent = 'コピーしました'; }, fail);
+    };
+    try {
+        var v = JSON.parse(localStorage.getItem(KEY));
+        if (v && v[0] === today && RANKS[v[1]]) show(v[1], Number(v[2]));
+    } catch (e) {}
+})();
+</script>
+{% else %}
+<p>初みくじは元日の0時から引けます。0時を過ぎたら、このページを読み込み直してください。</p>
+{% endif %}
+{% endif %}
+</main>
+</body>
+</html>
