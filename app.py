@@ -8408,6 +8408,19 @@ async def season_page(request: Request):
     }, status_code=404 if closed else 200)
 
 
+@app.get('/newyear')
+async def newyear_page(request: Request):
+    """新年特設ページ(初みくじ)。12/26〜1/7。期間外と元日前の抽選は運営スタッフだけ試せる。"""
+    today = _season_today()
+    md = (today.month, today.day)
+    staff = can_manage_board(request)
+    closed = not (md >= (12, 26) or md <= (1, 7)) and not staff
+    return templates.TemplateResponse(request, 'newyear.html', {
+        'closed': closed,
+        'can_draw': staff or md <= (1, 7),
+    }, status_code=404 if closed else 200)
+
+
 @app.get('/api/season/state')
 async def api_season_state(request: Request):
     today = _season_today()
