@@ -57,6 +57,7 @@
         W = window.innerWidth; H = window.innerHeight;
         cv.width = W; cv.height = H;
         var n = Math.max(16, Math.min(40, Math.round(W * H / 32000)));
+        if (ny) n = Math.round(n * 0.6);   // 梅は控えめに
         while (flakes.length < n) flakes.push(newFlake(true));
         if (flakes.length > n) flakes.length = n;
     }
@@ -123,23 +124,32 @@
         if (ctx) ctx.clearRect(0, 0, W, H);
     }
 
-    // 新年: 細いしめ縄と紙垂(160px幅のSVGを横に並べる)
+    // 新年: しめ飾り1つ(太い藁縄・紙垂・藁の下がり・裏白と橙)
     function buildShimenawa() {
-        var n = Math.ceil(window.innerWidth / 160) + 1, html = '';
-        var shide = 'M0 0H5V6H9V13H13V22H7V16H3V9H0Z';
-        for (var i = 0; i < n; i++) {
-            var twist = '';
-            for (var x = 4; x < 160; x += 8) {
-                var t = x / 160, y = 3 + 16 * t * (1 - t);
-                twist += 'M' + (x - 3) + ' ' + (y + 2).toFixed(1) + 'l6 -4';
-            }
-            html += '<svg width="160" height="34" viewBox="0 0 160 34" aria-hidden="true">' +
-                '<path d="M0 3Q80 11 160 3" fill="none" stroke="#C8A862" stroke-width="4.5"/>' +
-                '<path d="' + twist + '" stroke="#8C7038" stroke-width="1"/>' +
-                '<g transform="translate(74 8)"><path class="xl ' + (i % 2 ? 'a' : 'b') + '" d="' + shide + '" fill="#fff" stroke="#7D776C" stroke-width="1"/></g>' +
-                '</svg>';
-        }
-        garland.innerHTML = html;
+        var rope = 'M14 26C90 4 270 4 346 26C270 54 90 54 14 26Z';
+        var twist = '', tassel = '', shide = '';
+        for (var x = 0; x < 370; x += 17) twist += 'M' + x + ' 6Q' + (x - 2) + ' 30 ' + (x - 24) + ' 52';
+        [100, 260].forEach(function (cx) {
+            for (var k = -3; k <= 3; k++) tassel += 'M' + (cx + k) + ' 42L' + (cx + k * 4) + ' ' + (82 - Math.abs(k) * 2);
+        });
+        [62, 139, 207, 284].forEach(function (cx) {
+            shide += '<path transform="translate(' + (cx - 9) + ' 37)" d="M5 0H13V11H19V24H15V39H5V28H9V26H1V13H5Z" fill="#fff" stroke="#6F6A62" stroke-width="1.2" stroke-linejoin="round"/>';
+        });
+        garland.innerHTML = '<svg viewBox="0 0 360 96" aria-hidden="true">' +
+            '<defs><clipPath id="season-rope"><path d="' + rope + '"/></clipPath></defs>' +
+            '<path d="M14 26L2 16M14 26L0 27M14 26L4 37M346 26L358 16M346 26L360 27M346 26L356 37" stroke="#B89A55" stroke-width="2.5" stroke-linecap="round"/>' +
+            '<path d="' + tassel + '" stroke="#C2A35C" stroke-width="2" stroke-linecap="round"/>' +
+            '<path d="' + rope + '" fill="#DCC17C"/>' +
+            '<path d="' + twist + '" clip-path="url(#season-rope)" fill="none" stroke="#9C7E3E" stroke-width="3"/>' +
+            '<path d="' + rope + '" fill="none" stroke="#8C7038" stroke-width="1.5"/>' +
+            shide +
+            // 裏白(左右に垂れる葉)と橙
+            '<path d="M180 46Q150 48 140 76Q168 74 180 52Q192 74 220 76Q210 48 180 46Z" fill="#3F6B45"/>' +
+            '<path d="M180 48Q158 56 145 73M180 48Q202 56 215 73" fill="none" stroke="#A9C4A0" stroke-width="1.2"/>' +
+            '<circle cx="180" cy="43" r="17" fill="#EE8A1D"/>' +
+            '<ellipse cx="174" cy="37" rx="5" ry="3.5" fill="#fff" opacity="0.35"/>' +
+            '<path d="M180 28Q188 17 199 22Q191 32 180 28Z" fill="#3F6B45"/>' +
+            '</svg>';
     }
 
     // 年が明けた瞬間の花吹雪(落ちきった分は増やさず消える)
@@ -300,7 +310,9 @@
         btn.title = (ny ? '新年' : 'クリスマス') + '演出 ON/OFF';
         btn.setAttribute('aria-label', (ny ? '新年' : 'クリスマス') + '演出のON/OFF');
 
-        document.body.appendChild(garland);
+        var hero = ny && document.querySelector('.lobby-hero');
+        if (hero) hero.parentNode.insertBefore(garland, hero);
+        else if (!ny) document.body.appendChild(garland);
         document.body.appendChild(cv);
         document.body.appendChild(btn);
         root.classList.add('has-season-toggle');   // とくちゃんのボタン(_mascot_helper.html)が左下で被らないよう目印を付ける
