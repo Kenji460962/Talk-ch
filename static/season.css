@@ -87,24 +87,17 @@ html.season.ny[data-theme="light"] {
     --primary: #A8232B; --primary-hover: #861B22; --primary-soft: #F9ECEA;
     --accent-color: #8A6714; --accent-hover: #6F520F; --season-red: #A8232B;
 }
-html.season.ny .lobby-hero {
-    border-image: linear-gradient(90deg, #A8232B 0 50%, #C9A227 50%) 4;   /* 水引(紅と金) */
-}
-html.ny #season-garland { height: 34px; }
-@media (max-width: 560px) { html.ny #season-garland { height: 26px; } #season-garland svg { zoom: 0.75; } }
+html.season.ny .lobby-hero { border-bottom: 2px solid #C9A227; border-image: none; }
+html.ny #season-garland { position: static; height: auto; justify-content: center; overflow: visible; margin: 4px 0 12px; }
+html.ny #season-garland[hidden] { display: none; }
+html.ny #season-garland svg { width: min(360px, 92%); height: auto; }
 html.season.ny .season-countdown {
     font-family: "Hiragino Mincho ProN", "Yu Mincho", serif;
-    border: 1px solid #C9A227; border-radius: 2px; outline: 1px solid #C9A227; outline-offset: 3px;
-    /* 青海波 */
-    background: radial-gradient(circle at 50% 100%, transparent 5px, rgba(201,162,39,.16) 6px, transparent 7px, transparent 9px, rgba(201,162,39,.16) 10px, transparent 11px) 0 0 / 22px 11px;
+    background: rgba(201, 162, 39, 0.08); border: 1px solid #C9A227; border-top: 4px solid #A8232B; border-radius: 2px;
 }
 html.season.ny .season-countdown.is-done .xc-label { font-size: calc(28px * var(--fs-scale, 1)); letter-spacing: .2em; text-indent: .2em; }
 .xc-year { display: none; }
 html.season.ny .xc-year { display: block; color: var(--text); font-size: calc(14px * var(--fs-scale, 1)); }
-#season-garland .xl { transform-origin: 2px 0; animation: season-sway 3.6s ease-in-out infinite; }
-#season-garland .xl.b { animation-delay: -1.8s; }
-@keyframes season-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
-
 /* ---- ロビーのカウントダウン(Welcomeの右) ---- */
 .season-countdown { display: none; }
 html.season .season-countdown {
@@ -133,5 +126,12 @@ html.season .season-countdown {
 .season-page-link:hover { background: var(--primary); color: #fff; }
 .season-page-link[hidden] { display: none; }
 
-@media (prefers-reduced-motion: reduce) { #season-garland .xb, #season-garland .xl { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #season-garland .xb { animation: none; } }
 @media print { #season-garland, #season-snow, #season-toggle { display: none !important; } }
+
+/* ---- おみくじ(新年・年明け後) ---- */
+.xc-omikuji { display: none; }
+html.season.ny .xc-omikuji { display: block; margin-top: 8px; }
+.xc-omikuji button { padding: 8px 18px; border: 0; border-radius: 2px; background: var(--season-red); color: #fff; font-family: inherit; font-weight: 700; font-size: calc(14px * var(--fs-scale, 1)); cursor: pointer; }
+.xc-omikuji button[hidden] { display: none; }
+.xc-omikuji p { margin: 0 auto; max-width: 18em; font-weight: 700; color: var(--text); font-size: calc(14px * var(--fs-scale, 1)); }
