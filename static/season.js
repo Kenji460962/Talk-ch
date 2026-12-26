@@ -165,7 +165,7 @@
         banner.hidden = !on;
         banner.setAttribute('aria-label', nyYear + '年 新年');
         banner.innerHTML = '<div class="nb-greet"><div class="nb-title">謹賀新年</div><div>令和' + ('元二三四五六七八九十'.charAt(nyYear - 2019) || nyYear - 2018) + '年　' + stem + eto + '</div></div>' +
-            '<a class="season-page-link nb-link" href="/newyear">新年特設ページで初みくじ →</a>';
+            '<a class="season-page-link nb-link" href="/newyear" hidden>新年特設ページで初みくじ →</a>';
         // Welcomeの見出し・説明・検索欄を崩さないよう、カウントダウンとバナーは一番下に置く
         var cd = document.getElementById('season-countdown');
         if (cd) hero.appendChild(cd);
@@ -180,9 +180,14 @@
         }
         var target = new Date(nyYear, 0, 1), timer;
         function pad(n) { return n < 10 ? '0' + n : '' + n; }
+        // 特設ページへのリンクは年明け後の1月1日〜7日(日本時間)だけ。&done=1 の確認時は期間外でも出す
+        function showPageLink() {
+            var d = new Date(Date.now() + 9 * 36e5);
+            if (forceDone || (d.getUTCMonth() === 0 && d.getUTCDate() <= 7)) banner.querySelector('.nb-link').hidden = false;
+        }
         function tick() {
             var s = forceDone ? 0 : Math.ceil((target - new Date()) / 1000);
-            if (s <= 0) { clearInterval(timer); banner.classList.add('open'); if (box) box.hidden = true; if (sunLayer) sunLayer.classList.add('open'); setGreeting(); return; }
+            if (s <= 0) { clearInterval(timer); banner.classList.add('open'); if (box) box.hidden = true; if (sunLayer) sunLayer.classList.add('open'); showPageLink(); setGreeting(); return; }
             var v = [Math.floor(s / 86400), pad(Math.floor(s % 86400 / 3600)), pad(Math.floor(s % 3600 / 60)), pad(s % 60)];
             for (var i = 0; i < nums.length; i++) nums[i].textContent = v[i];
         }
