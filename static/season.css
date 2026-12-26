@@ -73,7 +73,7 @@ html.season .lobby-hero {
 #season-toggle.off { filter: grayscale(1); opacity: 0.55; }
 
 /* ==========================================================
-   新年(html.season.ny): 紅と金の配色・しめ縄・梅・水引
+   新年(html.season.ny): 紅と金の配色と文字だけ
    ========================================================== */
 html.season.ny {
     --primary: #A8232B; --primary-hover: #861B22; --primary-soft: #F9ECEA;
@@ -88,12 +88,9 @@ html.season.ny[data-theme="light"] {
     --accent-color: #8A6714; --accent-hover: #6F520F; --season-red: #A8232B;
 }
 html.season.ny .lobby-hero { border-bottom: 2px solid #C9A227; border-image: none; }
-html.ny #season-garland { position: static; height: auto; justify-content: center; overflow: visible; margin: 4px 0 12px; }
-html.ny #season-garland[hidden] { display: none; }
-html.ny #season-garland svg { width: min(360px, 92%); height: auto; }
 html.season.ny .season-countdown {
     font-family: "Hiragino Mincho ProN", "Yu Mincho", serif;
-    background: rgba(201, 162, 39, 0.08); border: 1px solid #C9A227; border-top: 4px solid #A8232B; border-radius: 2px;
+    background: rgba(201, 162, 39, 0.08); border: 1px solid #C9A227; border-radius: 4px;
 }
 html.season.ny .season-countdown.is-done .xc-label { font-size: calc(28px * var(--fs-scale, 1)); letter-spacing: .2em; text-indent: .2em; }
 .xc-year { display: none; }
@@ -135,3 +132,4 @@ html.season.ny .xc-omikuji { display: block; margin-top: 8px; }
 .xc-omikuji button { padding: 8px 18px; border: 0; border-radius: 2px; background: var(--season-red); color: #fff; font-family: inherit; font-weight: 700; font-size: calc(14px * var(--fs-scale, 1)); cursor: pointer; }
 .xc-omikuji button[hidden] { display: none; }
 .xc-omikuji p { margin: 0 auto; max-width: 18em; font-weight: 700; color: var(--text); font-size: calc(14px * var(--fs-scale, 1)); }
+html.season.ny #season-toggle { color: var(--primary); font-weight: 700; }
