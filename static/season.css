@@ -133,15 +133,20 @@ html.season.ny .season-countdown.nc { background: none; border: 0; padding: 0; t
 }
 #fuji-bg [class^="ns-"] { opacity: 0; transform-origin: 1600px 690px; }
 #fuji-bg .ns-sky { transition: opacity 6s; }
-#fuji-bg .ns-sun { transform: translateY(70px); transition: transform 6s ease-out, opacity 1s; }
+#fuji-bg .ns-sun { transform: translateY(190px); transition: transform 6s ease-out, opacity 1s; }
 #fuji-bg .ns-rim { transition: opacity 3s 1.5s; }
 #fuji-bg .ns-burst { transform: scale(.05); transition: opacity .6s 2.5s, transform 4s 2.5s cubic-bezier(.1,.7,.2,1); }
 #fuji-bg .ns-rays { transform: rotate(-6deg); transition: opacity 4s 3s, transform 24s 3s ease-out; }
 #fuji-bg.open [class^="ns-"] { opacity: 1; transform: none; }
 #fuji-bg.sun-off .fuji-sun { display: none; }
-#season-banner { margin: 0 0 16px; color: var(--text); text-shadow: var(--text-halo, none); font-family: "Yuji Syuku", "Hiragino Mincho ProN", "Yu Mincho", serif; }
+#season-banner { margin: 12px 0 0; color: var(--text); text-shadow: var(--text-halo, none); font-family: "Yuji Syuku", "Hiragino Mincho ProN", "Yu Mincho", serif; }
 #season-banner[hidden], #season-banner [hidden] { display: none; }
-#season-banner:not(.open) { margin: 0 0 8px; }
+#season-banner:not(.open) { margin: 8px 0 0; }
+/* ロビー: Welcomeの下に1行で控えめに出す */
+html.season.ny .glass-panel.lobby-hero > .season-countdown.nc:not([hidden]) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; width: auto; margin-top: 16px; text-align: left; }
+.glass-panel.lobby-hero > .season-countdown .nc-label { font-size: calc(17px * var(--fs-scale, 1)); }
+.glass-panel.lobby-hero > .season-countdown .nc-time { justify-content: flex-start; gap: 8px; font-size: calc(14px * var(--fs-scale, 1)); }
+.glass-panel.lobby-hero > .season-countdown .nc-time b { font-size: calc(28px * var(--fs-scale, 1)); }
 .nb-greet, .nb-omikuji { display: none; }
 .open .nb-greet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; font-size: 18px; }
 .nb-title { font-size: clamp(42px, 9vw, 56px); line-height: 1.3; color: var(--season-red); }
