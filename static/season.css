@@ -73,7 +73,7 @@ html.season .lobby-hero {
 #season-toggle.off { filter: grayscale(1); opacity: 0.55; }
 
 /* ==========================================================
-   新年(html.season.ny): 紅と金の配色と文字だけ
+   新年(html.season.ny): 紅と金の配色・初日の出バナー
    ========================================================== */
 html.season.ny {
     --primary: #A8232B; --primary-hover: #861B22; --primary-soft: #F9ECEA;
@@ -88,13 +88,6 @@ html.season.ny[data-theme="light"] {
     --accent-color: #8A6714; --accent-hover: #6F520F; --season-red: #A8232B;
 }
 html.season.ny .lobby-hero { border-bottom: 2px solid #C9A227; border-image: none; }
-html.season.ny .season-countdown {
-    font-family: "Hiragino Mincho ProN", "Yu Mincho", serif;
-    background: rgba(201, 162, 39, 0.08); border: 1px solid #C9A227; border-radius: 4px;
-}
-html.season.ny .season-countdown.is-done .xc-label { font-size: calc(28px * var(--fs-scale, 1)); letter-spacing: .2em; text-indent: .2em; }
-.xc-year { display: none; }
-html.season.ny .xc-year { display: block; color: var(--text); font-size: calc(14px * var(--fs-scale, 1)); }
 /* ---- ロビーのカウントダウン(Welcomeの右) ---- */
 .season-countdown { display: none; }
 html.season .season-countdown {
@@ -126,10 +119,31 @@ html.season .season-countdown {
 @media (prefers-reduced-motion: reduce) { #season-garland .xb { animation: none; } }
 @media print { #season-garland, #season-snow, #season-toggle { display: none !important; } }
 
-/* ---- おみくじ(新年・年明け後) ---- */
-.xc-omikuji { display: none; }
-html.season.ny .xc-omikuji { display: block; margin-top: 8px; }
-.xc-omikuji button { padding: 8px 18px; border: 0; border-radius: 2px; background: var(--season-red); color: #fff; font-family: inherit; font-weight: 700; font-size: calc(14px * var(--fs-scale, 1)); cursor: pointer; }
-.xc-omikuji button[hidden] { display: none; }
-.xc-omikuji p { margin: 0 auto; max-width: 18em; font-weight: 700; color: var(--text); font-size: calc(14px * var(--fs-scale, 1)); }
-html.season.ny #season-toggle { color: var(--primary); font-weight: 700; }
+/* ---- 新年: 初日の出バナー ---- */
+html.season.ny .season-countdown { display: none; }
+#season-banner { margin: 0 0 18px; border: 1px solid #C9A227; border-radius: 10px; overflow: hidden; }
+#season-banner[hidden], #season-banner [hidden] { display: none; }
+.nb-scene { position: relative; height: clamp(230px, 30vw, 270px); font-family: "Yuji Syuku", "Hiragino Mincho ProN", "Yu Mincho", serif; }
+.nb-scene svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.nb-scene .dawn, .nb-scene .stars, .nb-scene .sun { transition: opacity 3s, transform 3.5s cubic-bezier(.2,.7,.3,1); }
+.nb-scene .dawn { opacity: 0; }
+.nb-scene .sun { transform: translateY(200px); }
+.open .nb-scene .dawn { opacity: 1; }
+.open .nb-scene .stars { opacity: 0; }
+.open .nb-scene .sun { transform: none; }
+.nb-wait { position: absolute; left: 22px; top: 22px; color: #F6DFA0; line-height: 1.2; text-shadow: 0 1px 6px #0B1233; }
+.nb-label { font-size: 30px; letter-spacing: .06em; }
+.nb-time b { font-size: 68px; font-weight: 400; margin-right: 4px; }
+.nb-time span { display: block; font-size: 24px; font-variant-numeric: tabular-nums; }
+.nb-greet { position: absolute; left: 16px; top: 18px; writing-mode: vertical-rl; color: #231815; opacity: 0; transition: opacity 1.5s 1.8s; }
+.nb-title { font-size: clamp(40px, 6vw, 50px); line-height: 1.15; }
+.nb-year { font-size: 15px; letter-spacing: .1em; margin-right: 4px; }
+.nb-year i { display: inline-block; writing-mode: horizontal-tb; width: 24px; height: 24px; line-height: 24px; margin-top: 8px; text-align: center; font-style: normal; letter-spacing: 0; background: #B7282E; color: #fff; border-radius: 3px; }
+.open .nb-greet { opacity: 1; }
+.open .nb-wait, .nb-omikuji { display: none; }
+.open .nb-omikuji { display: block; padding: 12px; text-align: center; background: var(--primary-soft); }
+.nb-omikuji button { margin: 0 4px; padding: 9px 22px; border: 0; border-radius: 4px; background: #A8232B; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+.nb-slip { writing-mode: vertical-rl; width: max-content; height: 15em; margin: 0 auto 12px; padding: 14px 16px; text-align: start; line-height: 2.1; background: #FFFDF6; color: #231815; border: 3px double #B7282E; font-family: "Yuji Syuku", "Yu Mincho", serif; font-size: 16px; }
+.nb-slip strong { display: block; font-size: 38px; font-weight: 400; color: #B7282E; text-align: center; margin-left: 10px; }
+@media (prefers-reduced-motion: reduce) { .nb-scene *, .nb-greet { transition: none !important; } }
+@media print { #season-banner { display: none; } }
