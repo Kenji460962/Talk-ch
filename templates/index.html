@@ -93,7 +93,6 @@
             --radius-sm: 4px;
             --radius-pill: 4px;
             --sidebar-w: 240px;
-            --bg-image: url("{{ url_for('static', path='IMG_0565.png') }}");
             --nav-hover: rgba(17, 24, 39, 0.06);
             /* 写真の上に乗る文字に付ける、ごく薄い「縁取り」。
                文字全体が白っぽく光って見える大きな「影(グロー)」ではなく、
@@ -119,7 +118,6 @@
             --primary-hover: #7CA8F8;
             --primary-soft: rgba(91, 147, 245, 0.12);
             --amber-soft: rgba(180, 83, 9, 0.15);
-            --bg-image: url("{{ url_for('static', path='IMG_0566.png') }}");
             --nav-hover: rgba(255, 255, 255, 0.08);
             --text-halo:
                 -1px -1px 0 rgba(15, 17, 21, 0.95),
@@ -142,16 +140,17 @@
             line-height: 1.65;
         }
 
-        body::before {
-            content: "";
-            position: fixed;
-            inset: 0;
-            background-image: var(--bg-image);
-            background-size: cover;
-            background-position: center;
-            background-repeat: no-repeat;
-            z-index: -1;
+        #fuji-bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; container-type: size; --fx: .5; --fy: .5; }
+        #fuji-bg svg {
+            position: absolute; display: block; max-width: none;
+            width: max(100cqw, 100cqh * 2360 / 1278);
+            height: max(100cqh, 100cqw * 1278 / 2360);
+            left: calc((100cqw - max(100cqw, 100cqh * 2360 / 1278)) * var(--fx));
+            top: calc((100cqh - max(100cqh, 100cqw * 1278 / 2360)) * var(--fy));
         }
+        #fuji-bg .dk, html[data-theme="dark"] #fuji-bg .lt { display: none; }
+        html[data-theme="dark"] #fuji-bg .dk { display: block; }
+        @media print { #fuji-bg { display: none; } }
 
         a { color: inherit; }
 
@@ -1133,9 +1132,7 @@
             /* 富士山の背景画像：スマホだと縦長画面のせいで中央より上、
                「人気スレ」あたりに重なって見えてしまうので、表示位置を上寄りにして
                (=見えている山の部分は下にずれる) 本文と被りにくくする */
-            body::before {
-                background-position: 70% 15%;
-            }
+            #fuji-bg { --fx: .7; --fy: .15; }
 
             .sidebar {
                 position: fixed;
@@ -1363,10 +1360,11 @@
 .cf-confirm-ok{background:var(--primary,#2563EB);color:#fff;border:1px solid var(--primary,#2563EB)}
 .cf-confirm-ok:disabled{opacity:.5;cursor:not-allowed}
 </style>
-<link rel="stylesheet" href="/static/season.css?v=20261226d">
-<script src="/static/season.js?v=20261226d"></script>
+<link rel="stylesheet" href="/static/season.css?v=20261226e">
+<script src="/static/season.js?v=20261226e"></script>
 </head>
 <body>
+<script src="/static/fuji.js?v=20261226e"></script>
 
     <div class="app-shell">
 
