@@ -425,6 +425,14 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((retry.status_code, retry.body), (400, b"invalid callback"))
 
         output = captured.getvalue()
+        diagnostic_lines = [
+            line for line in output.splitlines()
+            if line.startswith("Offerwall.GG user ref diagnostic: ")
+        ]
+        self.assertEqual(
+            diagnostic_lines,
+            [f"Offerwall.GG user ref diagnostic: {category}" for _, category, _ in cases],
+        )
         for user_ref, category, transaction_id in cases:
             self.assertEqual(
                 output.count(f"Offerwall.GG user ref diagnostic: {category}\n"),
