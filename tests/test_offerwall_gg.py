@@ -413,6 +413,13 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
                 fields = signed_fields(user_ref, transaction_id, "1.0000", test="1")
                 response = await self.request_callback_direct(fields)
                 self.assertEqual((response.status_code, response.body), (400, b"invalid callback"))
+        for _user_ref, transaction_id in cases:
+            self.assertIsNone(await self.row(
+                "SELECT id FROM offerwall_transactions WHERE transaction_id = ?", [transaction_id]
+            ))
+            self.assertIsNone(await self.row(
+                "SELECT id FROM offerwall_events WHERE transaction_id = ?", [transaction_id]
+            ))
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
 
