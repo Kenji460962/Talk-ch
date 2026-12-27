@@ -14,6 +14,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import httpx
+from starlette.requests import Request as StarletteRequest
 
 os.environ.setdefault("FLASK_SECRET_KEY", "isolated-test-key-012345678901234567890123456789")
 os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
@@ -379,7 +380,88 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((response.status_code, response.text), (400, "invalid callback"))
         self.assertEqual(captured.getvalue(), "Offerwall.GG postback rejected: invalid_postback\n")
 
-    async def test_invalid_postback_reason_log_flushes_without_input_values(self):\n        fields = signed_fields(self.refs[1], "tx-flush-check", "3.2500")\n        fields["status"] = "pending"\n        with patch("builtins.print") as log_print:\n            response = await self.request_callback(fields)\n\n        self.assertEqual((response.status_code, response.text), (400, "invalid callback"))\n        log_print.assert_called_once_with(\n            "Offerwall.GG postback rejected: invalid_status", flush=True\n        )\n        log_text = str(log_print.call_args)\n        for sensitive in (SECRET, self.refs[1], "tx-flush-check", "3.2500"):\n            self.assertNotIn(sensitive, log_text)\n\n    async def test_missing_conversion_configuration_persists_pending_then_can_replay(self):
+    async def test_invalid_user_ref_diagnostics_are_static_and_once_per_category(self):
+        cases = (
+            ("short-id", "user_ref_too_short", "diag-short"),
+            ("short!bad", "user_ref_too_short_and_invalid_characters", "diag-short-bad"),
+            ("A" * 15 + "!", "user_ref_invalid_characters", "diag-bad-char"),
+            ("L" * 129, "user_ref_too_long", "diag-too-long"),
+        )
+
+        async def call_route_directly(fields):
+            body = urlencode(fields).encode("utf-8")
+            body_chunks = [body]
+
+            async def receive():
+                if body_chunks:
+                    return {"type": "http.request", "body": body_chunks.pop(0), "more_body": False}
+                return {"type": "http.disconnect"}
+
+            scope = {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": "/api/postbacks/offerwall-gg",
+                "raw_path": b"/api/postbacks/offerwall-gg",
+                "query_string": b"",
+                "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+                "server": ("isolated.test", 80),
+                "client": ("127.0.0.1", 1),
+                "root_path": "",
+            }
+            return await app.offerwall_gg_postback(StarletteRequest(scope, receive))
+
+        captured = io.StringIO()
+        with (
+            patch.object(app, "_OFFERWALL_GG_USER_REF_DIAGNOSTICS_EMITTED", set()),
+            redirect_stdout(captured),
+        ):
+            for user_ref, _category, transaction_id in cases:
+                fields = signed_fields(user_ref, transaction_id, "1.0000")
+                first = await call_route_directly(fields)
+                retry = await call_route_directly(fields)
+                self.assertEqual((first.status_code, first.body), (400, b"invalid callback"))
+                self.assertEqual((retry.status_code, retry.body), (400, b"invalid callback"))
+
+        output = captured.getvalue()
+        diagnostic_lines = [
+            line for line in output.splitlines()
+            if line.startswith("Offerwall.GG user ref diagnostic: ")
+        ]
+        self.assertEqual(
+            diagnostic_lines,
+            [f"Offerwall.GG user ref diagnostic: {category}" for _, category, _ in cases],
+        )
+        for user_ref, category, transaction_id in cases:
+            self.assertEqual(
+                output.count(f"Offerwall.GG user ref diagnostic: {category}\n"),
+                1,
+            )
+            self.assertNotIn(user_ref, output)
+            self.assertNotIn(transaction_id, output)
+        for sensitive in (SECRET, "1.0000"):
+            self.assertNotIn(sensitive, output)
+        self.assertEqual(
+            output.count("Offerwall.GG postback rejected: invalid_user_ref"),
+            len(cases) * 2,
+        )
+
+    async def test_invalid_postback_reason_log_flushes_without_input_values(self):
+        fields = signed_fields(self.refs[1], "tx-flush-check", "3.2500")
+        fields["status"] = "pending"
+        with patch("builtins.print") as log_print:
+            response = await self.request_callback(fields)
+
+        self.assertEqual((response.status_code, response.text), (400, "invalid callback"))
+        log_print.assert_called_once_with(
+            "Offerwall.GG postback rejected: invalid_status", flush=True
+        )
+        log_text = str(log_print.call_args)
+        for sensitive in (SECRET, self.refs[1], "tx-flush-check", "3.2500"):
+            self.assertNotIn(sensitive, log_text)
+
+    async def test_missing_conversion_configuration_persists_pending_then_can_replay(self):
         fields = signed_fields(self.refs[2], "tx-config", "2.0000")
         no_rate = offerwall.Settings(SECRET, None, None, None)
         pending = await offerwall.process_postback(fields, no_rate)
