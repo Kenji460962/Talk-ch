@@ -14,6 +14,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import httpx
+from starlette.requests import Request as StarletteRequest
 
 os.environ.setdefault("FLASK_SECRET_KEY", "isolated-test-key-012345678901234567890123456789")
 os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
@@ -386,6 +387,31 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
             ("A" * 15 + "!", "user_ref_invalid_characters", "diag-bad-char"),
             ("L" * 129, "user_ref_too_long", "diag-too-long"),
         )
+
+        async def call_route_directly(fields):
+            body = urlencode(fields).encode("utf-8")
+            body_chunks = [body]
+
+            async def receive():
+                if body_chunks:
+                    return {"type": "http.request", "body": body_chunks.pop(0), "more_body": False}
+                return {"type": "http.disconnect"}
+
+            scope = {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": "/api/postbacks/offerwall-gg",
+                "raw_path": b"/api/postbacks/offerwall-gg",
+                "query_string": b"",
+                "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+                "server": ("isolated.test", 80),
+                "client": ("127.0.0.1", 1),
+                "root_path": "",
+            }
+            return await app.offerwall_gg_postback(StarletteRequest(scope, receive))
+
         captured = io.StringIO()
         with (
             patch.object(app, "_OFFERWALL_GG_USER_REF_DIAGNOSTICS_EMITTED", set()),
@@ -393,10 +419,10 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         ):
             for user_ref, _category, transaction_id in cases:
                 fields = signed_fields(user_ref, transaction_id, "1.0000")
-                first = await self.request_callback(fields)
-                retry = await self.request_callback(fields)
-                self.assertEqual((first.status_code, first.text), (400, "invalid callback"))
-                self.assertEqual((retry.status_code, retry.text), (400, "invalid callback"))
+                first = await call_route_directly(fields)
+                retry = await call_route_directly(fields)
+                self.assertEqual((first.status_code, first.body), (400, b"invalid callback"))
+                self.assertEqual((retry.status_code, retry.body), (400, b"invalid callback"))
 
         output = captured.getvalue()
         for user_ref, category, transaction_id in cases:
