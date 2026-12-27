@@ -9,7 +9,18 @@
     .header { padding: 16px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #2a2d36; }
     .header h1 { font-size: 18px; margin: 0; }
     .points-badge { background: #2563eb; color: #fff; padding: 6px 14px; border-radius: 999px; font-weight: bold; font-size: 14px; }
-    .wall-frame { width: 100%; height: calc(100vh - 60px); border: 0; display: block; }
+    .walls { max-width: 1200px; margin: 0 auto; padding: 0 16px 24px; }
+    .wall-section { margin-top: 20px; overflow: hidden; border: 1px solid #2a2d36; border-radius: 12px; background: #151821; }
+    .wall-section h2 { font-size: 16px; margin: 0; padding: 14px 16px; }
+    .wall-frame { width: 100%; height: min(78vh, 900px); min-height: 560px; border: 0; display: block; background: #fff; }
+    @media (max-width: 600px) {
+      .header { padding: 12px; gap: 10px; }
+      .header h1 { font-size: 16px; }
+      .points-badge { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+      .walls { padding: 0 8px 16px; }
+      .wall-section { margin-top: 12px; border-radius: 8px; }
+      .wall-frame { height: 75vh; min-height: 480px; }
+    }
   </style>
 </head>
 <body>
@@ -17,10 +28,30 @@
     <h1>ポイントを貯める</h1>
     <div class="points-badge">保有ポイント: {{ points }}</div>
   </div>
-  <iframe
-    class="wall-frame"
-    src="https://api.adgem.com/v1/wall?appid={{ adgem_app_id }}&playerid={{ adgem_player_id }}"
-    allow="fullscreen">
-  </iframe>
+  <main class="walls">
+    {% if offerwall_gg_url %}
+    <section class="wall-section" aria-labelledby="offerwall-gg-heading">
+      <h2 id="offerwall-gg-heading">Offerwall.GG</h2>
+      <iframe
+        class="wall-frame"
+        src="{{ offerwall_gg_url }}"
+        title="Offerwall.GG ポイント獲得オファー"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allow="clipboard-write">
+      </iframe>
+    </section>
+    {% endif %}
+    {% if adgem_app_id and adgem_player_id %}
+    <section class="wall-section" aria-labelledby="adgem-heading">
+      <h2 id="adgem-heading">AdGem</h2>
+      <iframe
+        class="wall-frame"
+        src="https://api.adgem.com/v1/wall?appid={{ adgem_app_id }}&amp;playerid={{ adgem_player_id }}"
+        title="AdGem ポイント獲得オファー"
+        allow="fullscreen">
+      </iframe>
+    </section>
+    {% endif %}
+  </main>
 </body>
 </html>

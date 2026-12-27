@@ -141,6 +141,7 @@ ADGEM_APP_ID = os.environ.get('ADGEM_APP_ID', '')
 ADGEM_POSTBACK_SECRET_KEY = os.environ.get('ADGEM_POSTBACK_SECRET_KEY', '')
 ADGEM_WHITELIST_IPS = {ip.strip() for ip in os.environ.get('ADGEM_WHITELIST_IPS', '').split(',') if ip.strip()}
 ADGEM_POINTS_MULTIPLIER = float(os.environ.get('ADGEM_POINTS_MULTIPLIER', '1'))
+OFFERWALL_GG_PUBLIC_KEY = os.environ.get('OFFERWALL_GG_PUBLIC_KEY', '').strip()
 
 
 # ---------------------------------------------------------------------
@@ -3324,7 +3325,7 @@ async def _adgem_record_conversion_once(
 
 @app.get('/offerwall')
 async def offerwall_page(request: Request):
-    """ログイン会員向けのAdGem Offer Wall埋め込みページ。"""
+    """ログイン会員向けのOfferwall.GGと、設定時は既存AdGem Wallを表示する。"""
     if not is_member_logged_in(request):
         return RedirectResponse(url='/login', status_code=303)
 
@@ -3332,11 +3333,26 @@ async def offerwall_page(request: Request):
     if public_id and await is_banned_member_public_id(public_id):
         return error_page("利用できません。", 403)
 
-    if not ADGEM_APP_ID:
+    if not ADGEM_APP_ID and not OFFERWALL_GG_PUBLIC_KEY:
         return error_page("Offer Wallは現在準備中です。", 503)
 
     member_id = request.session.get('member_id')
-    player_id = await get_or_create_adgem_player_id(member_id)
+    player_id = None
+    if ADGEM_APP_ID:
+        player_id = await get_or_create_adgem_player_id(member_id)
+
+    offerwall_gg_url = None
+    if OFFERWALL_GG_PUBLIC_KEY:
+        settings = offerwall_gg_service.settings_from_env()
+        try:
+            user_ref = await offerwall_gg_service.get_or_create_user_ref(member_id)
+            offerwall_gg_url = offerwall_gg_service.build_signed_wall_url(
+                OFFERWALL_GG_PUBLIC_KEY, user_ref, settings.secret_key
+            )
+        except ValueError:
+            # Invalid/missing placement settings fail closed and never expose a
+            # raw internal user ID or callback secret to the browser.
+            return error_page("Offerwall.GGは現在準備中です。", 503)
 
     points_res = await execute_query("SELECT points FROM users WHERE id = ?", [member_id])
     points = points_res[0]['points'] if points_res else 0
@@ -3344,6 +3360,7 @@ async def offerwall_page(request: Request):
     return templates.TemplateResponse(request, 'offerwall.html', {
         'adgem_app_id': ADGEM_APP_ID,
         'adgem_player_id': player_id,
+        'offerwall_gg_url': offerwall_gg_url,
         'points': points,
     })
 
