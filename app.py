@@ -47,6 +47,7 @@ import load_control as load
 
 
 import points_service
+import offerwall_gg_service
 import casino_service
 import casino_games
 import game_service
@@ -391,6 +392,9 @@ async def _ensure_ban_schema():
 async def _startup_redis():
     global redis_client, _redis_listener_task, _cache_cleanup_task
     global _http_client, _pv_writer_task, _db_maint_task, _db_runtime_ready
+    # Reject an ambiguous or cross-environment Offerwall configuration before
+    # opening SQLite or starting background work. This does not inspect/log secrets.
+    offerwall_gg_service.validate_runtime_environment(SQLITE_DB_PATH)
     # 共有HTTPクライアントは「動いているイベントループ」の中で生成する必要がある。
     # ここで1度だけ作ることで、以降すべてのD1/proxycheck呼び出しが
     # 接続プールとキープアライブを再利用できるようになる。
@@ -420,6 +424,7 @@ async def _startup_redis():
     await _ensure_group_schema()
     await _ensure_favorites_schema()
     await points_service.ensure_schema()
+    await offerwall_gg_service.ensure_schema()
     await _ensure_login_bonus_schema()
     await _ensure_season_schema()
     await _ensure_perf_indexes()
@@ -3483,6 +3488,46 @@ async def adgem_postback(request: Request):
             idempotency_key=f"adgem:{request_id}",
         )
 
+    return PlainTextResponse('OK', status_code=200)
+
+
+@app.post('/api/postbacks/offerwall-gg')
+async def offerwall_gg_postback(request: Request):
+    """Receive Offerwall.GG's signed application/x-www-form-urlencoded callback.
+
+    This endpoint intentionally has no member-session or CSRF requirement:
+    authentication is the provider HMAC. It accepts form POSTs only so callback
+    values do not have to be placed in access-log URLs.
+    """
+    content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
+    if content_type != 'application/x-www-form-urlencoded' or request.url.query:
+        return PlainTextResponse('invalid callback request', status_code=400)
+
+    chunks = []
+    body_size = 0
+    try:
+        async for chunk in request.stream():
+            body_size += len(chunk)
+            if body_size > offerwall_gg_service.MAX_BODY_BYTES:
+                return PlainTextResponse('callback too large', status_code=413)
+            chunks.append(chunk)
+        fields = offerwall_gg_service.parse_form_body(b''.join(chunks))
+        settings = offerwall_gg_service.settings_from_env()
+        if not settings.secret_key:
+            return PlainTextResponse('callback temporarily unavailable', status_code=503)
+        await offerwall_gg_service.process_postback(fields, settings)
+    except offerwall_gg_service.InvalidPostback as exc:
+        status = 403 if str(exc) in {
+            'invalid_signature', 'invalid_signature_format',
+        } else 400
+        return PlainTextResponse('invalid callback', status_code=status)
+    except Exception as exc:
+        # Never log callback fields, signatures, user refs, or exception text.
+        print(f"Offerwall.GG postback processing failed: {type(exc).__name__}")
+        return PlainTextResponse('callback temporarily unavailable', status_code=503)
+
+    # process_postback commits before returning, including duplicates and
+    # unmatched/manual-review states. A 2xx therefore means it is durable.
     return PlainTextResponse('OK', status_code=200)
 
 

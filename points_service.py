@@ -42,6 +42,7 @@ DB接続の取得方法と排他ロックは起動時に `init()` で外から�
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from typing import Any, Awaitable, Callable, Optional
 
 import aiosqlite
@@ -74,6 +75,92 @@ def _check_initialized() -> None:
             "points_service.init(get_conn, lock) が呼ばれていません。"
             "アプリ起動時に一度だけ初期化してください。"
         )
+
+
+@asynccontextmanager
+async def transaction():
+    """Own one serialized SQLite write transaction for coordinated services.
+
+    Use this when a caller must commit point changes and its own ledger rows
+    atomically. Do not call add_points() from inside this context: add_points()
+    acquires the same lock and starts/commits its own transaction.
+    """
+    _check_initialized()
+    conn = await _get_conn()
+    async with _lock:
+        try:
+            await conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            await conn.commit()
+        except BaseException:
+            try:
+                await conn.rollback()
+            except BaseException:
+                pass
+            raise
+
+
+async def apply_delta_in_transaction(
+    conn: Any,
+    user_id: int,
+    delta: int,
+    reason: str,
+    description: str,
+    source: str,
+    idempotency_key: str,
+) -> dict:
+    """Apply a point delta and append point_history inside transaction().
+
+    This intentionally does not acquire the lock or commit. It is for a
+    coordinated service that also writes its own ledger rows in the same
+    transaction. A duplicate key is returned without changing the balance.
+    """
+    _check_initialized()
+    if not conn.in_transaction:
+        raise RuntimeError("apply_delta_in_transaction requires an open transaction")
+    if not isinstance(delta, int) or isinstance(delta, bool) or delta == 0:
+        return {"success": False, "duplicate": False, "balance": 0, "error": "invalid_delta"}
+
+    if idempotency_key:
+        cur = await conn.execute(
+            "SELECT 1 FROM point_history WHERE idempotency_key = ? LIMIT 1",
+            [idempotency_key],
+        )
+        duplicate = await cur.fetchone()
+        await cur.close()
+        if duplicate:
+            return {
+                "success": False,
+                "duplicate": True,
+                "balance": await _read_balance_nolock(conn, user_id),
+                "error": None,
+            }
+
+    cur = await conn.execute(
+        "UPDATE users SET points = points + ? WHERE id = ? AND points + ? >= 0",
+        [delta, user_id, delta],
+    )
+    changed = cur.rowcount
+    await cur.close()
+    if changed != 1:
+        cur = await conn.execute("SELECT 1 FROM users WHERE id = ?", [user_id])
+        exists = await cur.fetchone()
+        await cur.close()
+        return {
+            "success": False,
+            "duplicate": False,
+            "balance": await _read_balance_nolock(conn, user_id),
+            "error": "insufficient_balance" if exists else "user_not_found",
+        }
+
+    balance = await _read_balance_nolock(conn, user_id)
+    await conn.execute(
+        "INSERT INTO point_history "
+        "(user_id, delta, balance_after, reason, description, source, idempotency_key) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [user_id, delta, balance, reason, description, source, idempotency_key or None],
+    )
+    return {"success": True, "duplicate": False, "balance": balance, "error": None}
 
 
 async def ensure_schema() -> None:
