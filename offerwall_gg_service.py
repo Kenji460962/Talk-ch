@@ -15,7 +15,7 @@ import secrets
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, localcontext
 from typing import Any, Mapping
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 import aiosqlite
 
@@ -31,6 +31,7 @@ _AMOUNT_RE = re.compile(r"-?[0-9]+(?:\.[0-9]{1,4})?\Z", re.ASCII)
 _USER_REF_RE = re.compile(r"[A-Za-z0-9_-]{16,128}\Z", re.ASCII)
 _TRANSACTION_ID_RE = re.compile(r"[A-Za-z0-9._~-]{1,64}\Z", re.ASCII)
 _SIGNATURE_RE = re.compile(r"[0-9a-fA-F]{64}\Z", re.ASCII)
+_PUBLIC_KEY_RE = re.compile(r"[A-Za-z0-9_-]{32}\Z", re.ASCII)
 _KNOWN_FIELDS = {
     "userId", "transactionId", "currencyAmount", "status", "signature",
     "test", "offerId", "offerName", "goalId", "currencyName", "payoutUsd", "timestamp",
@@ -39,6 +40,29 @@ _KNOWN_FIELDS = {
 
 class InvalidPostback(ValueError):
     """Input is malformed or the callback signature is invalid."""
+
+
+def build_signed_wall_url(public_key: str, user_ref: str, secret_key: str) -> str:
+    """Build Offerwall.GG's hosted wall URL using its documented signed-link format.
+
+    The provider's quickstart signs the sorted query ``appId`` and ``userId``
+    parameters with HMAC-SHA256. The secret stays server-side; only the opaque
+    user reference and the resulting signature are included in the iframe URL.
+    """
+    if not isinstance(public_key, str) or not _PUBLIC_KEY_RE.fullmatch(public_key):
+        raise ValueError("invalid_public_key")
+    if not isinstance(user_ref, str) or not _USER_REF_RE.fullmatch(user_ref):
+        raise ValueError("invalid_user_ref")
+    if not isinstance(secret_key, str) or not secret_key:
+        raise ValueError("missing_secret_key")
+
+    params = {"appId": public_key, "userId": user_ref}
+    canonical_query = urlencode(sorted(params.items()))
+    signature = hmac.new(
+        secret_key.encode("utf-8"), canonical_query.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    wall_query = urlencode([("userId", user_ref), ("signature", signature)])
+    return f"https://offerwall.gg/wall/{public_key}?{wall_query}"
 
 
 @dataclass(frozen=True)
