@@ -3519,6 +3519,34 @@ OFFERWALL_GG_INVALID_POSTBACK_REASONS = frozenset({
 })
 
 
+
+OFFERWALL_GG_USER_REF_DIAGNOSTIC_CATEGORIES = frozenset({
+    'user_ref_too_short',
+    'user_ref_invalid_characters',
+    'user_ref_too_short_and_invalid_characters',
+    'user_ref_too_long',
+})
+_OFFERWALL_GG_USER_REF_DIAGNOSTICS_EMITTED: set[str] = set()
+
+
+def _offerwall_gg_user_ref_diagnostic_category(user_ref: object) -> str | None:
+    """Return a static, non-sensitive category for an invalid user reference."""
+    if not isinstance(user_ref, str) or not user_ref:
+        return None
+    if len(user_ref) > offerwall_gg_service.MAX_USER_REF_LENGTH:
+        return 'user_ref_too_long'
+
+    too_short = len(user_ref) < 16
+    invalid_characters = re.fullmatch(r'[A-Za-z0-9_-]*', user_ref, flags=re.ASCII) is None
+    if too_short and invalid_characters:
+        return 'user_ref_too_short_and_invalid_characters'
+    if too_short:
+        return 'user_ref_too_short'
+    if invalid_characters:
+        return 'user_ref_invalid_characters'
+    return None
+
+
 @app.post('/api/postbacks/offerwall-gg')
 async def offerwall_gg_postback(request: Request):
     """Receive Offerwall.GG's signed application/x-www-form-urlencoded callback.
@@ -3531,6 +3559,7 @@ async def offerwall_gg_postback(request: Request):
     if content_type != 'application/x-www-form-urlencoded' or request.url.query:
         return PlainTextResponse('invalid callback request', status_code=400)
 
+    fields = None
     chunks = []
     body_size = 0
     try:
@@ -3548,6 +3577,12 @@ async def offerwall_gg_postback(request: Request):
         reason = str(exc)
         if reason not in OFFERWALL_GG_INVALID_POSTBACK_REASONS:
             reason = 'invalid_postback'
+        if reason == 'invalid_user_ref' and isinstance(fields, dict):
+            diagnostic = _offerwall_gg_user_ref_diagnostic_category(fields.get('userId'))
+            if (diagnostic in OFFERWALL_GG_USER_REF_DIAGNOSTIC_CATEGORIES
+                    and diagnostic not in _OFFERWALL_GG_USER_REF_DIAGNOSTICS_EMITTED):
+                _OFFERWALL_GG_USER_REF_DIAGNOSTICS_EMITTED.add(diagnostic)
+                print(f"Offerwall.GG user ref diagnostic: {diagnostic}", flush=True)
         print(f"Offerwall.GG postback rejected: {reason}", flush=True)
         status = 403 if reason in {
             'invalid_signature', 'invalid_signature_format',
