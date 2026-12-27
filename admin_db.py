@@ -48,7 +48,8 @@ SENSITIVE_COL_RE = re.compile(r"pass|hash|token|secret|salt|mail|session|cookie|
 LOCKED_COL_RE = re.compile(r"^(role|staff_role|is_admin|is_staff|is_mod|is_moderator)$", re.I)
 PRIVATE_TABLES = {"dm_messages", "dm_conversations", "group_messages", "email_tokens"}
 READONLY_TABLES = {
-    "point_history", "casino_bets", "casino_sessions", "adem_conversions",
+    "point_history", "casino_bets", "casino_sessions", "adgem_conversions",
+    "offerwall_user_refs", "offerwall_transactions", "offerwall_events",
     "market_purchases", "page_views", "active_users", "admin_audit_log", "admin_delete_log",
 }
 DELETE_BLOCKED_TABLES = {"members", "accounts", "staff", "staffs", "staff_accounts"}   # 削除禁止(users は下の保護つきで削除できる)
