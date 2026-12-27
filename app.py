@@ -3548,7 +3548,7 @@ async def offerwall_gg_postback(request: Request):
         reason = str(exc)
         if reason not in OFFERWALL_GG_INVALID_POSTBACK_REASONS:
             reason = 'invalid_postback'
-        print(f"Offerwall.GG postback rejected: {reason}")
+        print(f"Offerwall.GG postback rejected: {reason}", flush=True)
         status = 403 if reason in {
             'invalid_signature', 'invalid_signature_format',
         } else 400

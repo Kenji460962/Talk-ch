@@ -379,7 +379,7 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((response.status_code, response.text), (400, "invalid callback"))
         self.assertEqual(captured.getvalue(), "Offerwall.GG postback rejected: invalid_postback\n")
 
-    async def test_missing_conversion_configuration_persists_pending_then_can_replay(self):
+    async def test_invalid_postback_reason_log_flushes_without_input_values(self):\n        fields = signed_fields(self.refs[1], "tx-flush-check", "3.2500")\n        fields["status"] = "pending"\n        with patch("builtins.print") as log_print:\n            response = await self.request_callback(fields)\n\n        self.assertEqual((response.status_code, response.text), (400, "invalid callback"))\n        log_print.assert_called_once_with(\n            "Offerwall.GG postback rejected: invalid_status", flush=True\n        )\n        log_text = str(log_print.call_args)\n        for sensitive in (SECRET, self.refs[1], "tx-flush-check", "3.2500"):\n            self.assertNotIn(sensitive, log_text)\n\n    async def test_missing_conversion_configuration_persists_pending_then_can_replay(self):
         fields = signed_fields(self.refs[2], "tx-config", "2.0000")
         no_rate = offerwall.Settings(SECRET, None, None, None)
         pending = await offerwall.process_postback(fields, no_rate)
