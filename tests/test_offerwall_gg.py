@@ -427,7 +427,7 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         output = captured.getvalue()
         for user_ref, category, transaction_id in cases:
             self.assertEqual(
-                output.count(f"Offerwall.GG user ref diagnostic: {category}"),
+                output.count(f"Offerwall.GG user ref diagnostic: {category}\\n"),
                 1,
             )
             self.assertNotIn(user_ref, output)
