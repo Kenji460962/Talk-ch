@@ -411,8 +411,8 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         for user_ref, transaction_id in cases:
             with self.subTest(transaction_id=transaction_id):
                 fields = signed_fields(user_ref, transaction_id, "1.0000", test="1")
-                with self.assertRaises(offerwall.InvalidPostback):
-                    await offerwall.process_postback(fields, SETTINGS)
+                response = await self.request_callback_direct(fields)
+                self.assertEqual((response.status_code, response.body), (400, b"invalid callback"))
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
 
