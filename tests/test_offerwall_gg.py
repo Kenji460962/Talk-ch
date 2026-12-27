@@ -381,7 +381,7 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_user_ref_diagnostics_are_static_and_once_per_category(self):
         cases = (
-            ("short-diagnostic-user", "user_ref_too_short", "diag-short"),
+            ("short-id", "user_ref_too_short", "diag-short"),
             ("short!bad", "user_ref_too_short_and_invalid_characters", "diag-short-bad"),
             ("A" * 15 + "!", "user_ref_invalid_characters", "diag-bad-char"),
             ("L" * 129, "user_ref_too_long", "diag-too-long"),
