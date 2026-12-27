@@ -1,11 +1,13 @@
 import asyncio
 import hashlib
 import hmac
+import io
 import os
 import sqlite3
 import tempfile
 import unittest
 from decimal import Decimal
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -306,6 +308,76 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         conflict = await offerwall.process_postback(changed, SETTINGS)
         self.assertEqual(conflict["state"], "manual_review")
         self.assertEqual(await points_service.get_balance(1), 0)
+
+    async def test_http_test_callback_is_accepted_without_credit_even_on_retry(self):
+        fields = signed_fields(self.refs[1], "tx-http-test", "2.5000", test="1")
+        # Officially documented optional fields include an empty goalId for a
+        # single-step offer; URL-form encoding must preserve it as an empty value.
+        fields.update({"goalId": "", "offerName": "日本語のテスト案件", "timestamp": "1756588800"})
+        first = await self.request_callback(fields)
+        self.assertEqual((first.status_code, first.text), (200, "OK"))
+        self.assertEqual(await points_service.get_balance(1), 0)
+        self.assertEqual(await points_service.count_history(1), 0)
+        event = await self.row(
+            "SELECT processing_result FROM offerwall_events "
+            "WHERE transaction_id = ? AND status = ?", ["tx-http-test", "credited"]
+        )
+        tx = await self.row(
+            "SELECT state FROM offerwall_transactions WHERE transaction_id = ?",
+            ["tx-http-test"],
+        )
+        self.assertEqual(event, {"processing_result": "test_ignored"})
+        self.assertEqual(tx, {"state": "test_ignored"})
+
+        second = await self.request_callback(fields)
+        self.assertEqual((second.status_code, second.text), (200, "OK"))
+        self.assertEqual(await points_service.get_balance(1), 0)
+        self.assertEqual(await points_service.count_history(1), 0)
+
+    async def test_http_rejects_malformed_form_boundaries(self):
+        transport = httpx.ASGITransport(app=app.app)
+        cases = [
+            (b"userId=%ZZ", "invalid_encoding"),
+            (b"userId", "invalid_form"),
+            (b"userId=&transactionId=tx", "missing_required_field"),
+        ]
+        for body, _reason in cases:
+            with self.subTest(reason=_reason):
+                async with httpx.AsyncClient(transport=transport, base_url="http://isolated.test") as client:
+                    response = await client.post(
+                        "/api/postbacks/offerwall-gg", content=body,
+                        headers={"content-type": "application/x-www-form-urlencoded"},
+                    )
+                self.assertEqual((response.status_code, response.text), (400, "invalid callback"))
+
+    async def test_invalid_postback_log_is_allowlisted_and_response_is_unchanged(self):
+        fields = signed_fields(self.refs[1], "private-test-transaction", "3.2500")
+        fields["status"] = "pending"
+        captured = io.StringIO()
+        with redirect_stdout(captured):
+            response = await self.request_callback(fields)
+
+        self.assertEqual((response.status_code, response.text), (400, "invalid callback"))
+        self.assertEqual(captured.getvalue(), "Offerwall.GG postback rejected: invalid_status\n")
+        for sensitive in (SECRET, self.refs[1], "private-test-transaction", "3.2500"):
+            self.assertNotIn(sensitive, captured.getvalue())
+
+        # Exception text outside the static allowlist must never reach logs.
+        transport = httpx.ASGITransport(app=app.app)
+        captured = io.StringIO()
+        with (
+            patch.object(offerwall, "parse_form_body", side_effect=offerwall.InvalidPostback(
+                "private-value-must-not-be-logged"
+            )),
+            redirect_stdout(captured),
+        ):
+            async with httpx.AsyncClient(transport=transport, base_url="http://isolated.test") as client:
+                response = await client.post(
+                    "/api/postbacks/offerwall-gg", content=b"ignored",
+                    headers={"content-type": "application/x-www-form-urlencoded"},
+                )
+        self.assertEqual((response.status_code, response.text), (400, "invalid callback"))
+        self.assertEqual(captured.getvalue(), "Offerwall.GG postback rejected: invalid_postback\n")
 
     async def test_missing_conversion_configuration_persists_pending_then_can_replay(self):
         fields = signed_fields(self.refs[2], "tx-config", "2.0000")

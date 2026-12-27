@@ -3508,6 +3508,17 @@ async def adgem_postback(request: Request):
     return PlainTextResponse('OK', status_code=200)
 
 
+OFFERWALL_GG_INVALID_POSTBACK_REASONS = frozenset({
+    'body_too_large', 'invalid_encoding', 'invalid_form',
+    'unknown_or_duplicate_field', 'missing_required_field',
+    'invalid_user_ref', 'invalid_transaction_id', 'field_too_long',
+    'invalid_signature_format', 'invalid_signature', 'invalid_status',
+    'invalid_test_flag', 'invalid_currency_amount',
+    'status_amount_sign_mismatch', 'currency_precision_exceeded',
+    'currency_amount_out_of_range', 'converted_points_out_of_range',
+})
+
+
 @app.post('/api/postbacks/offerwall-gg')
 async def offerwall_gg_postback(request: Request):
     """Receive Offerwall.GG's signed application/x-www-form-urlencoded callback.
@@ -3534,7 +3545,11 @@ async def offerwall_gg_postback(request: Request):
             return PlainTextResponse('callback temporarily unavailable', status_code=503)
         await offerwall_gg_service.process_postback(fields, settings)
     except offerwall_gg_service.InvalidPostback as exc:
-        status = 403 if str(exc) in {
+        reason = str(exc)
+        if reason not in OFFERWALL_GG_INVALID_POSTBACK_REASONS:
+            reason = 'invalid_postback'
+        print(f"Offerwall.GG postback rejected: {reason}")
+        status = 403 if reason in {
             'invalid_signature', 'invalid_signature_format',
         } else 400
         return PlainTextResponse('invalid callback', status_code=status)
