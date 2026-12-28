@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 
 import httpx
@@ -91,6 +93,20 @@ class OfferwallPostbackDiagnosticTests(unittest.IsolatedAsyncioTestCase):
     async def test_request_shape_never_reaches_downstream(self):
         response = await self.request(content=b"field=value")
         self.assertEqual(response.status_code, 200)
+
+    async def test_values_are_not_written_to_stdout_or_stderr(self):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            response = await self.request(
+                path=PATH + "?sig=private-signature",
+                content=b"userId=private-user&transactionId=private-tx",
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+        for value in ("private-signature", "private-user", "private-tx"):
+            self.assertNotIn(value, response.text)
 
 
 if __name__ == "__main__":
