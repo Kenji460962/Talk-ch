@@ -101,118 +101,53 @@
     }
 
     // 新年: 背景の富士山(fuji.js のSVG)の空と山の間に初日を入れる。山が手前に描かれるのでズレない
-    // 空・雲・光は最初に一度だけ canvas で描き、動かすのは CSS の transform / opacity だけ
+    // 富士山と同じく、ぼかしを使わない平塗りの形だけで描く
     var banner = null, sunLayer = null;
     function initSunrise() {
         sunLayer = document.getElementById('fuji-bg');
         if (!sunLayer) return;
-        var X = 1600, Y = 690, NS = 'http://www.w3.org/2000/svg';
+        var X = 1600, Y = 660, NS = 'http://www.w3.org/2000/svg';
         var slots = sunLayer.querySelectorAll('.fuji-sun');
-        var THEMES = [   // 0=ライト 1=ダーク。sky: [高さ, R, G, B, 濃さ]、稜線は x=1440 から16pxおき
-            { sky: [[0,150,188,234,0],[.2,150,188,234,.3],[.34,184,208,238,.6],[.42,252,232,204,.8],[.49,255,196,128,.9],[.55,255,146,82,.95],[.66,240,140,110,.85],[1,240,178,140,.85]],
-              cloud: [160,136,170], edge: [775,763,751,741,731,720,710,700,699,698,696,696,693,694,699,705,716,726,737,747,761,774] },
-            { sky: [[0,10,18,48,0],[.18,16,30,72,.55],[.32,44,66,116,.8],[.41,128,124,138,.9],[.47,226,158,104,.95],[.53,240,112,48,.97],[.58,186,60,36,.97],[.75,74,30,40,.9],[1,30,16,34,.85]],
-              cloud: [52,36,70], edge: [776,764,751,740,729,720,713,705,703,703,702,702,700,699,705,713,722,731,745,756,767,778] }
+        var THEMES = [   // 0=ライト 1=ダーク
+            { sky: ['#e9e4f0', '#f5dcda', '#fbcdb9', '#f9b99c'], sun: '#f26a45', halo: '#ff9a6a', ray: '#ffffff', mist: ['#ffffff', '#fde6dc'], snow: ['#fff1df', '#ffc7a6', '#e2938c'], cut: [240, 212] },
+            { sky: ['#13203c', '#33294f', '#70395a', '#bd5650'], sun: '#ffab55', halo: '#ff8a50', ray: '#ffc27a', mist: ['#4a3560', '#8a4a62'], snow: ['#ffc49a', '#d9828a', '#9c5c78'], cut: [160, 125] }
         ];
-        function rnd(x, y) { var n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); }
-        function noise(x, y) {
-            var i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j;
-            u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
-            var a = rnd(i, j), b = rnd(i + 1, j), c = rnd(i, j + 1), d = rnd(i + 1, j + 1);
-            return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+        function circle(r, fill, opacity) { return '<circle cx="' + X + '" cy="' + Y + '" r="' + r + '" fill="' + fill + '" opacity="' + opacity + '"/>'; }
+        // ゆるくうねる色の帯
+        function band(y, a, fill) {
+            return '<path fill="' + fill + '" d="M0 ' + y + 'C390 ' + (y - a) + ' 780 ' + (y + a) + ' 1180 ' + y + 'S1970 ' + (y - a) + ' 2360 ' + y + 'V1278H0Z"/>';
         }
-        function fbm(x, y) { var s = 0, a = .5; for (var k = 0; k < 5; k++) { s += a * noise(x, y); x *= 2.03; y *= 2.11; a *= .5; } return s; }
-        function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-        function smooth(a, b, v) { v = clamp((v - a) / (b - a)); return v * v * (3 - 2 * v); }
-        function mix(p, q, k) { return [p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k, p[2] + (q[2] - p[2]) * k]; }
-        function image(cv, x, y, w, h) { return '<image href="' + cv.toDataURL() + '" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" preserveAspectRatio="none"/>'; }
-        function canvas(w, h) { var cv = document.createElement('canvas'); cv.width = w; cv.height = h; return cv; }
-        // fn(SVG座標) が返す [R,G,B,濃さ0〜1] で1画素ずつ塗る
-        function paint(x0, y0, w, h, scale, fn) {
-            var cv = canvas(Math.round(w * scale), Math.round(h * scale)), g = cv.getContext('2d');
-            var im = g.createImageData(cv.width, cv.height), d = im.data, p = 0;
-            for (var j = 0; j < cv.height; j++) for (var i = 0; i < cv.width; i++, p += 4) {
-                var c = fn(x0 + i / scale, y0 + j / scale), n = (rnd(i, j) - .5) * 3;   // 色の縞を防ぐ粒子
-                d[p] = c[0] + n; d[p + 1] = c[1] + n; d[p + 2] = c[2] + n; d[p + 3] = c[3] * 255;
+        // すやり霞: 両端の丸い横長の帯
+        function mist(x, y, w, h, fill) { return '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + h / 2 + '" fill="' + fill + '"/>'; }
+        for (var i = 0; i < slots.length; i++) {
+            var t = THEMES[i], rays = '', m = t.mist;
+            for (var k = 0; k < 11; k++) {
+                var a = (180 + k * 18) * Math.PI / 180, w = .045;
+                rays += 'M' + X + ' ' + Y + 'L' + (X + Math.cos(a - w) * 620).toFixed(0) + ' ' + (Y + Math.sin(a - w) * 620).toFixed(0) +
+                    'L' + (X + Math.cos(a + w) * 620).toFixed(0) + ' ' + (Y + Math.sin(a + w) * 620).toFixed(0) + 'Z';
             }
-            g.putImageData(im, 0, 0);
-            return image(cv, x0, y0, w, h);
-        }
-        function skyAt(s, y) {
-            var f = clamp(y / 1278), k = 1;
-            while (k < s.length - 1 && s[k][0] < f) k++;
-            var a = s[k - 1], b = s[k], m = clamp((f - a[0]) / (b[0] - a[0]));
-            return [a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m, a[3] + (b[3] - a[3]) * m, a[4] + (b[4] - a[4]) * m];
-        }
-        // 雲の隙間から伸びる光の筋(角度ごとのノイズで不ぞろいに)
-        var rays = paint(X - 1000, Y - 1000, 2000, 2000, .2, function (x, y) {
-            var dx = x - X, dy = y - Y, d = Math.sqrt(dx * dx + dy * dy);
-            var s = smooth(.48, .8, fbm(Math.atan2(dx, -dy) * 7 + 30, 3.5));
-            return [255, 214, 140, s * smooth(40, 200, d) * Math.exp(-d / 390) * .8];
-        });
-        // まぶしさ: 中心は白く、外へ行くほど橙になって急に弱まる
-        var bloom = paint(X - 700, Y - 708, 1400, 1400, .25, function (x, y) {
-            var dx = x - X, dy = y - Y + 8, d = Math.sqrt(dx * dx + dy * dy);
-            var v = clamp((1 / (1 + Math.pow(d / 60, 2.1)) + .12 * Math.exp(-d / 260)) * (1 - smooth(450, 700, d)));
-            var c = mix([255, 146, 50], [255, 250, 228], clamp(v * 1.5));
-            return [c[0], c[1], c[2], v];
-        });
-        // 絞り羽根の光条(長い18本+細かい筋)
-        var star = canvas(600, 600), g = star.getContext('2d');
-        g.translate(300, 300); g.globalCompositeOperation = 'lighter';
-        for (var k = 0; k < 90; k++) {
-            var main = k < 18, len = main ? 150 + rnd(k, 2) * 145 : 40 + rnd(k, 3) * 90, half = main ? 2.2 : .7;
-            var gr = g.createLinearGradient(0, 0, len, 0);
-            gr.addColorStop(0, 'rgba(255,255,240,' + (main ? .95 : .35) + ')');
-            gr.addColorStop(.35, 'rgba(255,206,110,' + (main ? .4 : .12) + ')');
-            gr.addColorStop(1, 'rgba(255,140,40,0)');
-            g.save(); g.rotate(main ? k * Math.PI / 9 + .13 : rnd(k, 1) * 6.283);
-            g.fillStyle = gr; g.beginPath(); g.moveTo(0, -half); g.lineTo(len, 0); g.lineTo(0, half); g.fill(); g.restore();
-        }
-        var burst = bloom + image(star, X - 500, Y - 508, 1000, 1000);
-        // 逆光に光る山頂の雪煙
-        var snow = paint(X, Y - 50, 300, 80, .8, function (x, y) {
-            var u = (x - X) / 300, v = (y - (Y + 8 - u * 30)) / (4 + u * 24);
-            var n = smooth(.4, .75, fbm(x / 26 - y / 60, y / 9));
-            return [255, 222, 164, Math.exp(-v * v) * n * (1 - u) * smooth(0, .08, u) * .9];
-        });
-        // レンズの反射
-        var flare = [[.6, 14, '#8FE3C8'], [1.5, 30, '#FFB35A'], [1.9, 11, '#9FC2FF'], [2.6, 46, '#FFC98A']].map(function (f) {
-            return '<circle cx="' + (X - 420 * f[0]) + '" cy="' + (Y - 8 - 51 * f[0]) + '" r="' + f[1] + '" fill="' + f[2] + '" opacity=".1"/>';
-        }).join('');
-        THEMES.slice(0, slots.length).forEach(function (t, i) {
-            var sky = paint(0, 0, 2360, 1278, .25, function (x, y) {
-                var b = skyAt(t.sky, y), dx = x - X, dy = y - Y, d = Math.sqrt(dx * dx + dy * dy);
-                var warm = Math.exp(-dx * dx / 500000 - dy * dy / 26000);
-                var c = mix(mix(b, [255, 170, 60], warm * .75), [255, 236, 180], .85 / (1 + d * d / 24000));
-                var a = clamp(b[3] + warm * .2);
-                var band = smooth(250, 430, y) * (1 - smooth(640, 760, y));
-                if (band > 0) {   // 横にたなびく雲。下の縁ほど朝日に焼ける
-                    var wx = x / 300 + fbm(x / 500, y / 160) * 1.6;
-                    var den = smooth(.5, .74, fbm(wx, y / 46)) * band;
-                    if (den > 0) {
-                        var under = clamp((den - smooth(.5, .74, fbm(wx, (y + 18) / 46)) * band) * 2.5);
-                        var near = Math.exp(-d / 620);
-                        var cc = mix(mix(t.cloud, [255, 112, 72], clamp(near * 1.4)), [255, 218, 136], clamp(under * (.4 + near * 1.6)));
-                        c = mix(c, cc, den * .92);
-                        a += (1 - a) * den * .3;
-                    }
-                }
-                return [c[0], c[1], c[2], a];
-            });
-            slots[i].innerHTML = '<defs><radialGradient id="ns-disk' + i + '"><stop offset="0" stop-color="#FFFFFF"/><stop offset=".75" stop-color="#FFFDEB"/><stop offset=".94" stop-color="#FFE58A"/><stop offset="1" stop-color="#FFB03A"/></radialGradient></defs>' +
-                '<g class="ns-sky">' + sky + '</g><g class="ns-rays">' + rays + '</g>' +
-                '<g class="ns-sun"><circle cx="' + X + '" cy="' + (Y - 14) + '" r="42" fill="url(#ns-disk' + i + ')"/></g>';
-            var pts = t.edge.map(function (y, n) { return (1440 + n * 16) + ',' + y; }).join(' ');
-            function rim(width, opacity) {
-                return '<polyline fill="none" stroke="url(#ns-rimg' + i + ')" stroke-linejoin="round" stroke-width="' + width + '" opacity="' + opacity + '" points="' + pts + '"/>';
-            }
+            slots[i].innerHTML = '<g class="ns-sky">' + band(400, 36, t.sky[0]) + band(490, -30, t.sky[1]) + band(570, 26, t.sky[2]) + band(645, -20, t.sky[3]) + '</g>' +
+                '<g class="ns-rays"><path d="' + rays + '" fill="' + t.ray + '" opacity=".22"/></g>' +
+                '<g class="ns-sun">' + circle(190, t.halo, .18) + circle(125, t.halo, .3) + circle(76, t.sun, 1) + '</g>' +
+                '<g class="ns-cloud">' + mist(1120, 622, 400, 24, m[0]) + mist(1230, 646, 190, 24, m[0]) + mist(1700, 582, 330, 22, m[0]) + mist(1880, 604, 300, 22, m[0]) +
+                mist(620, 690, 420, 20, m[1]) + mist(760, 710, 200, 20, m[1]) + mist(2010, 700, 300, 20, m[1]) + '</g>';
+            // 雪の面をそのまま写し取り、朝日の色に塗り替える(紅富士)
             var front = document.createElementNS(NS, 'g');
             front.setAttribute('class', 'fuji-sun');
-            front.innerHTML = '<defs><radialGradient id="ns-rimg' + i + '" gradientUnits="userSpaceOnUse" cx="' + X + '" cy="' + Y + '" r="200"><stop offset="0" stop-color="#FFFFFF"/><stop offset=".45" stop-color="#FFD070" stop-opacity=".9"/><stop offset="1" stop-color="#FF7A28" stop-opacity="0"/></radialGradient></defs>' +
-                '<g class="ns-rim">' + rim(11, .3) + rim(2.4, 1) + snow + '</g><g class="ns-burst">' + burst + '</g><g class="ns-flare">' + flare + '</g>';
+            var glow = document.createElementNS(NS, 'g');
+            glow.setAttribute('class', 'ns-glow');
+            var paths = slots[i].parentNode.querySelectorAll(':scope > path');
+            for (var p = 0; p < paths.length; p++) {
+                var n = parseInt((paths[p].getAttribute('fill') || '#000000').slice(1), 16);
+                var lum = .3 * (n >> 16) + .59 * ((n >> 8) & 255) + .11 * (n & 255);
+                if (lum < 100) continue;
+                var copy = paths[p].cloneNode(false);
+                copy.setAttribute('fill', t.snow[lum > t.cut[0] ? 0 : lum > t.cut[1] ? 1 : 2]);
+                glow.appendChild(copy);
+            }
+            front.appendChild(glow);
             slots[i].parentNode.appendChild(front);
-        });
+        }
         sunLayer.classList.toggle('sun-off', !on);
     }
 
