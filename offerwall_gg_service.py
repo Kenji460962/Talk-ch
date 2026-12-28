@@ -204,13 +204,16 @@ def verify_and_parse(fields: Mapping[str, str], secret_key: str) -> dict[str, An
         raise InvalidPostback("invalid_signature")
 
     # Semantic parsing starts only after the exact received strings pass HMAC.
-    # Only an exact test=1 may use the short form; missing test defaults to 0.
+    # The provider does not sign test, so only use test=1 for the short
+    # Dashboard reference that cannot enter the ordinary callback path.
+    if test_flag not in {"0", "1"}:
+        raise InvalidPostback("invalid_test_flag")
+    if test_flag == "1" and len(user_ref) >= 16:
+        raise InvalidPostback("invalid_test_flag")
     if test_flag != "1" and len(user_ref) < 16:
         raise InvalidPostback("invalid_user_ref")
     if status not in {"credited", "reversed"}:
         raise InvalidPostback("invalid_status")
-    if test_flag not in {"0", "1"}:
-        raise InvalidPostback("invalid_test_flag")
     if not _AMOUNT_RE.fullmatch(amount_text):
         raise InvalidPostback("invalid_currency_amount")
     try:
