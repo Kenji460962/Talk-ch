@@ -12234,6 +12234,14 @@ app.add_middleware(load.WorkLimitMiddleware)
 app.add_middleware(HttpConcurrencyLimit, limit=100, max_wait=0.25, max_queue=50)
 app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
 
+# Temporary field-shape diagnostics are disabled unless a random operator-provided
+# path token is configured. The ASGI dispatcher sits outside every app middleware,
+# so diagnostic requests cannot reach DB-backed guards or application routes.
+_OFFERWALL_DIAGNOSTIC_TOKEN = os.environ.get("OFFERWALL_GG_DIAGNOSTIC_PATH_TOKEN", "")
+if _OFFERWALL_DIAGNOSTIC_TOKEN:
+    from offerwall_postback_diagnostic import create_diagnostic_app
+    app = create_diagnostic_app(_OFFERWALL_DIAGNOSTIC_TOKEN)(app)
+
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
