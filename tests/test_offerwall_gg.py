@@ -322,12 +322,11 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(retry_again["duplicate"])
         self.assertEqual(await points_service.get_balance(4), 300)
 
-    async def test_test_callback_never_changes_points_and_exposes_unsigned_flag_risk(self):
-        # A long, mapped user reference shows that an unsigned test=1 can suppress
-        # a callback, while changing only that flag leaves the signed tuple valid.
+    async def test_long_user_ref_test_flag_is_rejected_and_test_zero_credits(self):
         test = signed_fields(self.refs[1], "tx-test-unsigned", "9.0000", test="1")
-        response = await offerwall.process_postback(test, SETTINGS)
-        self.assertEqual(response["state"], "test_ignored")
+        with self.assertRaises(offerwall.InvalidPostback) as raised:
+            await offerwall.process_postback(test, SETTINGS)
+        self.assertEqual(raised.exception.args[0], "invalid_test_flag")
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
         self.assertIsNone(await self.row(
@@ -339,7 +338,9 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
             ["tx-test-unsigned"],
         ))
 
-        # This is the residual risk: test is not included in the provider HMAC.
+        # test is not signed: changing it to 0 makes the same signed tuple
+        # an ordinary callback. That is visible as normal processing, not a
+        # silent test_ignored success.
         changed = dict(test, test="0")
         credited = await offerwall.process_postback(changed, SETTINGS)
         self.assertEqual(credited["state"], "credited")
@@ -386,12 +387,12 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
 
-    async def test_test_callback_long_user_ref_is_ignored_without_database_writes(self):
+    async def test_http_long_user_ref_test_flag_is_rejected_without_database_writes(self):
         fields = signed_fields(self.refs[1], "tx-long-test", "3.0000", test="1")
         before_transactions = await self.row("SELECT COUNT(*) AS n FROM offerwall_transactions")
         before_events = await self.row("SELECT COUNT(*) AS n FROM offerwall_events")
         response = await self.request_callback_direct(fields)
-        self.assertEqual((response.status_code, response.body), (200, b"OK"))
+        self.assertEqual((response.status_code, response.body), (400, b"invalid callback"))
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
         self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_transactions"), before_transactions)
