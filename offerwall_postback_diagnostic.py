@@ -11,8 +11,8 @@ from collections import Counter
 from urllib.parse import parse_qsl
 
 MAX_DIAGNOSTIC_BODY_BYTES = 16 * 1024
-_PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}\\Z", re.ASCII)
-_FIELD_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\\Z", re.ASCII)
+_PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}\Z", re.ASCII)
+_FIELD_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\Z", re.ASCII)
 
 
 class _InvalidDiagnosticRequest(ValueError):
@@ -59,11 +59,12 @@ def create_diagnostic_app(path_token: str):
             return
         method = scope.get("method", "")
         if method != "POST":
-            await _send(send, 405, {"error": "POST required", "method": method})
+            safe_method = method if re.fullmatch(r"[A-Z]{1,16}", method, re.ASCII) else "OTHER"
+            await _send(send, 405, {"error": "POST required", "method": safe_method})
             return
 
-        headers = {key.lower(): value for key, value in scope.get("headers", [])}
-        raw_type = headers.get(b"content-type", b"").decode("latin-1")
+        raw_type = next((value for key, value in scope.get("headers", [])
+                         if key.lower() == b"content-type"), b"").decode("latin-1")
         parts = [part.strip() for part in raw_type.split(";")]
         if not parts or parts[0].lower() != "application/x-www-form-urlencoded":
             await _send(send, 415, {"error": "unsupported content type"})
@@ -74,7 +75,11 @@ def create_diagnostic_app(path_token: str):
             return
 
         try:
-            query_pairs = _parse_pairs(scope.get("query_string", b""))
+            raw_query = scope.get("query_string", b"")
+            if len(raw_query) > MAX_DIAGNOSTIC_BODY_BYTES:
+                await _send(send, 413, {"error": "request too large"})
+                return
+            query_pairs = _parse_pairs(raw_query)
             chunks = []
             size = 0
             while True:
