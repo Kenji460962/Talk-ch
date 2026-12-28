@@ -134,6 +134,30 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
                 headers=headers,
             )
 
+    async def request_callback_direct(self, fields, content_type="application/x-www-form-urlencoded"):
+        body = urlencode(fields).encode("utf-8")
+        body_chunks = [body]
+
+        async def receive():
+            if body_chunks:
+                return {"type": "http.request", "body": body_chunks.pop(0), "more_body": False}
+            return {"type": "http.disconnect"}
+
+        scope = {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/postbacks/offerwall-gg",
+            "raw_path": b"/api/postbacks/offerwall-gg",
+            "query_string": b"",
+            "headers": [(b"content-type", content_type.encode("ascii"))],
+            "server": ("isolated.test", 80),
+            "client": ("127.0.0.1", 1),
+            "root_path": "",
+        }
+        return await app.offerwall_gg_postback(StarletteRequest(scope, receive))
+
     async def test_schema_and_stable_opaque_user_reference(self):
         first = self.refs[1]
         second = await offerwall.get_or_create_user_ref(1)
@@ -298,40 +322,105 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(retry_again["duplicate"])
         self.assertEqual(await points_service.get_balance(4), 300)
 
-    async def test_test_callback_never_changes_points_even_if_test_flag_is_unsigned(self):
-        test = signed_fields(self.refs[1], "tx-test", "9.0000", test="1")
-        response = await offerwall.process_postback(test, SETTINGS)
-        self.assertEqual(response["state"], "test_ignored")
-        self.assertEqual(await points_service.get_balance(1), 0)
-        # A later status with the same signed tuple but changed unsigned test flag
-        # is a conflict, not a new credit.
-        changed = dict(test, test="0")
-        conflict = await offerwall.process_postback(changed, SETTINGS)
-        self.assertEqual(conflict["state"], "manual_review")
-        self.assertEqual(await points_service.get_balance(1), 0)
-
-    async def test_http_test_callback_is_accepted_without_credit_even_on_retry(self):
-        fields = signed_fields(self.refs[1], "tx-http-test", "2.5000", test="1")
-        # Officially documented optional fields include an empty goalId for a
-        # single-step offer; URL-form encoding must preserve it as an empty value.
-        fields.update({"goalId": "", "offerName": "日本語のテスト案件", "timestamp": "1756588800"})
-        first = await self.request_callback(fields)
-        self.assertEqual((first.status_code, first.text), (200, "OK"))
+    async def test_long_user_ref_test_flag_is_rejected_and_test_zero_credits(self):
+        test = signed_fields(self.refs[1], "tx-test-unsigned", "9.0000", test="1")
+        with self.assertRaises(offerwall.InvalidPostback) as raised:
+            await offerwall.process_postback(test, SETTINGS)
+        self.assertEqual(raised.exception.args[0], "invalid_test_flag")
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
-        event = await self.row(
-            "SELECT processing_result FROM offerwall_events "
-            "WHERE transaction_id = ? AND status = ?", ["tx-http-test", "credited"]
-        )
-        tx = await self.row(
-            "SELECT state FROM offerwall_transactions WHERE transaction_id = ?",
-            ["tx-http-test"],
-        )
-        self.assertEqual(event, {"processing_result": "test_ignored"})
-        self.assertEqual(tx, {"state": "test_ignored"})
+        self.assertIsNone(await self.row(
+            "SELECT id FROM offerwall_transactions WHERE transaction_id = ?",
+            ["tx-test-unsigned"],
+        ))
+        self.assertIsNone(await self.row(
+            "SELECT id FROM offerwall_events WHERE transaction_id = ?",
+            ["tx-test-unsigned"],
+        ))
 
-        second = await self.request_callback(fields)
-        self.assertEqual((second.status_code, second.text), (200, "OK"))
+        # test is not signed: changing it to 0 makes the same signed tuple
+        # an ordinary callback. That is visible as normal processing, not a
+        # silent test_ignored success.
+        changed = dict(test, test="0")
+        credited = await offerwall.process_postback(changed, SETTINGS)
+        self.assertEqual(credited["state"], "credited")
+        self.assertEqual(await points_service.get_balance(1), 900)
+        self.assertEqual(await points_service.count_history(1), 1)
+
+    async def test_http_short_dashboard_test_ref_is_accepted_without_database_writes(self):
+        fields = signed_fields("dashboard", "tx-http-short-test", "2.5000", test="1")
+        fields.update({"goalId": "", "offerName": "日本語のテスト案件", "timestamp": "1756588800"})
+        before_transactions = await self.row("SELECT COUNT(*) AS n FROM offerwall_transactions")
+        before_events = await self.row("SELECT COUNT(*) AS n FROM offerwall_events")
+        first = await self.request_callback_direct(fields)
+        second = await self.request_callback_direct(fields)
+
+        self.assertEqual((first.status_code, first.body), (200, b"OK"))
+        self.assertEqual((second.status_code, second.body), (200, b"OK"))
+        self.assertEqual(await points_service.get_balance(1), 0)
+        self.assertEqual(await points_service.count_history(1), 0)
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_transactions"), before_transactions)
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_events"), before_events)
+
+    async def test_short_user_ref_needs_valid_signature_and_test_flag(self):
+        invalid_signature = signed_fields("dashboard", "tx-short-bad-signature", "1.0000", test="1")
+        invalid_signature["signature"] = "0" * 64
+        response = await self.request_callback_direct(invalid_signature)
+        self.assertEqual((response.status_code, response.body), (403, b"invalid callback"))
+
+        ordinary = signed_fields("dashboard", "tx-short-ordinary", "1.0000", test="0")
+        response = await self.request_callback_direct(ordinary)
+        self.assertEqual((response.status_code, response.body), (400, b"invalid callback"))
+
+        missing_test = signed_fields("dashboard", "tx-short-no-test", "1.0000", test="0")
+        missing_test.pop("test")
+        response = await self.request_callback_direct(missing_test)
+        self.assertEqual((response.status_code, response.body), (400, b"invalid callback"))
+
+        for transaction_id in ("tx-short-ordinary", "tx-short-no-test", "tx-short-bad-signature"):
+            self.assertIsNone(await self.row(
+                "SELECT id FROM offerwall_transactions WHERE transaction_id = ?", [transaction_id]
+            ))
+            self.assertIsNone(await self.row(
+                "SELECT id FROM offerwall_events WHERE transaction_id = ?", [transaction_id]
+            ))
+        self.assertEqual(await points_service.get_balance(1), 0)
+        self.assertEqual(await points_service.count_history(1), 0)
+
+    async def test_http_long_user_ref_test_flag_is_rejected_without_database_writes(self):
+        fields = signed_fields(self.refs[1], "tx-long-test", "3.0000", test="1")
+        before_transactions = await self.row("SELECT COUNT(*) AS n FROM offerwall_transactions")
+        before_events = await self.row("SELECT COUNT(*) AS n FROM offerwall_events")
+        response = await self.request_callback_direct(fields)
+        self.assertEqual((response.status_code, response.body), (400, b"invalid callback"))
+        self.assertEqual(await points_service.get_balance(1), 0)
+        self.assertEqual(await points_service.count_history(1), 0)
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_transactions"), before_transactions)
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_events"), before_events)
+
+    async def test_normal_user_ref_length_boundaries_remain_accepted(self):
+        for user_ref, transaction_id in (("A" * 16, "tx-ref-min-16"), ("B" * 128, "tx-ref-max-128")):
+            fields = signed_fields(user_ref, transaction_id, "1.0000", test="0")
+            result = await offerwall.process_postback(fields, SETTINGS)
+            self.assertEqual(result["state"], "unmatched_credit")
+
+    async def test_test_short_user_ref_rejects_bad_charset_and_overlength(self):
+        cases = (
+            ("bad!ref", "tx-short-bad-char"),
+            ("L" * 129, "tx-short-too-long"),
+        )
+        for user_ref, transaction_id in cases:
+            with self.subTest(transaction_id=transaction_id):
+                fields = signed_fields(user_ref, transaction_id, "1.0000", test="1")
+                response = await self.request_callback_direct(fields)
+                self.assertEqual((response.status_code, response.body), (400, b"invalid callback"))
+        for _user_ref, transaction_id in cases:
+            self.assertIsNone(await self.row(
+                "SELECT id FROM offerwall_transactions WHERE transaction_id = ?", [transaction_id]
+            ))
+            self.assertIsNone(await self.row(
+                "SELECT id FROM offerwall_events WHERE transaction_id = ?", [transaction_id]
+            ))
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
 

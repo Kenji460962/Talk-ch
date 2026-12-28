@@ -29,6 +29,7 @@ MAX_USER_REF_LENGTH = 128
 MAX_TRANSACTION_ID_LENGTH = 64
 _AMOUNT_RE = re.compile(r"-?[0-9]+(?:\.[0-9]{1,4})?\Z", re.ASCII)
 _USER_REF_RE = re.compile(r"[A-Za-z0-9_-]{16,128}\Z", re.ASCII)
+_USER_REF_PRE_HMAC_RE = re.compile(r"[A-Za-z0-9_-]{1,128}\Z", re.ASCII)
 _TRANSACTION_ID_RE = re.compile(r"[A-Za-z0-9._~-]{1,64}\Z", re.ASCII)
 _SIGNATURE_RE = re.compile(r"[0-9a-fA-F]{64}\Z", re.ASCII)
 _PUBLIC_KEY_RE = re.compile(r"[A-Za-z0-9_-]{32}\Z", re.ASCII)
@@ -182,8 +183,9 @@ def verify_and_parse(fields: Mapping[str, str], secret_key: str) -> dict[str, An
     if not all(isinstance(value, str) and value for value in
                (user_ref, transaction_id, amount_text, signature, status)):
         raise InvalidPostback("missing_required_field")
-    if (len(user_ref) > MAX_USER_REF_LENGTH or not _USER_REF_RE.fullmatch(user_ref)
-            or ":" in user_ref):
+    # Keep a bounded, delimiter-safe form before HMAC, but defer the 16-character
+    # minimum until after verification so a signed Dashboard test can use a short ID.
+    if not _USER_REF_PRE_HMAC_RE.fullmatch(user_ref):
         raise InvalidPostback("invalid_user_ref")
     if (len(transaction_id) > MAX_TRANSACTION_ID_LENGTH
             or not _TRANSACTION_ID_RE.fullmatch(transaction_id)
@@ -202,10 +204,16 @@ def verify_and_parse(fields: Mapping[str, str], secret_key: str) -> dict[str, An
         raise InvalidPostback("invalid_signature")
 
     # Semantic parsing starts only after the exact received strings pass HMAC.
-    if status not in {"credited", "reversed"}:
-        raise InvalidPostback("invalid_status")
+    # The provider does not sign test, so only use test=1 for the short
+    # Dashboard reference that cannot enter the ordinary callback path.
     if test_flag not in {"0", "1"}:
         raise InvalidPostback("invalid_test_flag")
+    if test_flag == "1" and len(user_ref) >= 16:
+        raise InvalidPostback("invalid_test_flag")
+    if test_flag != "1" and len(user_ref) < 16:
+        raise InvalidPostback("invalid_user_ref")
+    if status not in {"credited", "reversed"}:
+        raise InvalidPostback("invalid_status")
     if not _AMOUNT_RE.fullmatch(amount_text):
         raise InvalidPostback("invalid_currency_amount")
     try:
@@ -500,6 +508,11 @@ async def process_postback(fields: Mapping[str, str], settings: Settings) -> dic
     if not settings.secret_key:
         raise RuntimeError("Offerwall.GG postback secret is not configured")
     event = verify_and_parse(fields, settings.secret_key)
+
+    # Dashboard test callbacks are authenticated above but intentionally leave
+    # no transaction/event rows or point-ledger changes in the active database.
+    if event["test"]:
+        return {"state": "test_ignored", "duplicate": False}
 
     async with points_service.transaction() as conn:
         tx = await _fetchone(
