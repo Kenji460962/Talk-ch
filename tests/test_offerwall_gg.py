@@ -62,6 +62,8 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
             ).hexdigest(),
         })
         self.offerwall_env_patch.start()
+        # Rebuild middleware per test so rate-limit budgets do not leak between tests.
+        app.app.middleware_stack = None
         # The app module owns process-wide asyncio locks. IsolatedAsyncioTestCase
         # creates a new loop per test, so install a fresh lock before each DB.
         app._db_lock = app.SQLiteWriteLock()
@@ -322,30 +324,174 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(retry_again["duplicate"])
         self.assertEqual(await points_service.get_balance(4), 300)
 
-    async def test_long_user_ref_test_flag_is_rejected_and_test_zero_credits(self):
+    async def test_test_flag_never_changes_balance_for_member_reference(self):
         test = signed_fields(self.refs[1], "tx-test-unsigned", "9.0000", test="1")
-        with self.assertRaises(offerwall.InvalidPostback) as raised:
-            await offerwall.process_postback(test, SETTINGS)
-        self.assertEqual(raised.exception.args[0], "invalid_test_flag")
+        outcome = await offerwall.process_postback(test, SETTINGS)
+        self.assertEqual(outcome["state"], "test_ignored")
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
-        self.assertIsNone(await self.row(
-            "SELECT id FROM offerwall_transactions WHERE transaction_id = ?",
-            ["tx-test-unsigned"],
-        ))
-        self.assertIsNone(await self.row(
-            "SELECT id FROM offerwall_events WHERE transaction_id = ?",
-            ["tx-test-unsigned"],
-        ))
+        for table in ("offerwall_transactions", "offerwall_events"):
+            self.assertEqual(await self.row(f"SELECT COUNT(*) AS n FROM {table}"), {"n": 0})
 
-        # test is not signed: changing it to 0 makes the same signed tuple
-        # an ordinary callback. That is visible as normal processing, not a
-        # silent test_ignored success.
-        changed = dict(test, test="0")
-        credited = await offerwall.process_postback(changed, SETTINGS)
+        # A test callback must not consume the transaction id.
+        credited = await offerwall.process_postback(dict(test, test="0"), SETTINGS)
         self.assertEqual(credited["state"], "credited")
         self.assertEqual(await points_service.get_balance(1), 900)
-        self.assertEqual(await points_service.count_history(1), 1)
+
+    async def test_tampered_test_flag_leaves_receipt_and_real_delivery_still_applies(self):
+        credit = signed_fields(self.refs[1], "tx-tampered", "4.0000")
+        reversal = signed_fields(self.refs[1], "tx-tampered", "-4.0000", status="reversed")
+        count = "SELECT COUNT(*) AS n FROM offerwall_test_receipts"
+
+        # Only the altered copy arrives: nothing is paid, but it is traceable.
+        for _ in range(2):
+            await offerwall.process_postback(dict(credit, test="1"), SETTINGS)
+        self.assertEqual(await points_service.get_balance(1), 0)
+        self.assertEqual(await self.row(count), {"n": 1})
+        receipt = await self.row("SELECT * FROM offerwall_test_receipts")
+        self.assertEqual(
+            (receipt["transaction_id"], receipt["status"], receipt["user_ref"],
+             receipt["currency_amount_text"]),
+            ("tx-tampered", "credited", self.refs[1], "4.0000"),
+        )
+
+        # The genuine delivery is not blocked or sent to manual review.
+        self.assertEqual((await offerwall.process_postback(credit, SETTINGS))["state"], "credited")
+        await offerwall.process_postback(dict(reversal, test="1"), SETTINGS)
+        self.assertEqual(await points_service.get_balance(1), 400)
+        self.assertEqual((await offerwall.process_postback(reversal, SETTINGS))["state"], "reversed")
+        self.assertEqual(await points_service.get_balance(1), 0)
+        self.assertEqual(await self.row(count), {"n": 2})
+
+    async def test_receipt_table_is_added_to_existing_database_without_data_loss(self):
+        credit = signed_fields(self.refs[1], "tx-upgrade", "1.0000")
+        await offerwall.process_postback(credit, SETTINGS)
+        conn = await app._get_db_conn()
+        await conn.execute("DROP TABLE offerwall_test_receipts")
+        await conn.commit()
+
+        await offerwall.ensure_schema()
+        await offerwall.ensure_schema()
+
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_test_receipts"), {"n": 0})
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_events"), {"n": 1})
+        self.assertEqual(await points_service.get_balance(1), 100)
+
+    async def test_http_receipt_write_failure_returns_503_and_retry_succeeds(self):
+        test = signed_fields(self.refs[1], "tx-receipt-fail", "1.0000", test="1")
+        conn = await app._get_db_conn()
+        await conn.execute(
+            "CREATE TRIGGER fail_receipt BEFORE INSERT ON offerwall_test_receipts "
+            "BEGIN SELECT RAISE(ABORT, 'forced'); END"
+        )
+        await conn.commit()
+        self.assertEqual((await self.request_callback(test)).status_code, 503)
+
+        await conn.execute("DROP TRIGGER fail_receipt")
+        await conn.commit()
+        self.assertEqual((await self.request_callback(test)).status_code, 200)
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_test_receipts"), {"n": 1})
+        self.assertEqual(await points_service.count_history(1), 0)
+
+    async def test_concurrent_duplicate_test_callbacks_keep_one_receipt(self):
+        test = signed_fields(self.refs[1], "tx-receipt-race", "1.0000", test="1")
+        await asyncio.gather(*(offerwall.process_postback(test, SETTINGS) for _ in range(10)))
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_test_receipts"), {"n": 1})
+
+    async def test_expired_test_receipts_are_purged(self):
+        conn = await app._get_db_conn()
+        for transaction_id, age in (("tx-old", "-181 days"), ("tx-recent", "-179 days")):
+            await conn.execute(
+                "INSERT INTO offerwall_test_receipts VALUES "
+                "('offerwall_gg', ?, 'credited', 'ref', '1', datetime('now', ?))",
+                [transaction_id, age],
+            )
+        await conn.commit()
+        await offerwall.ensure_schema()
+        self.assertIsNone(await self.row(
+            "SELECT 1 AS ok FROM offerwall_test_receipts WHERE transaction_id = 'tx-old'"
+        ))
+        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_test_receipts"), {"n": 1})
+
+    async def delete_user_and_reuse_id(self, user_id):
+        conn = await app._get_db_conn()
+        await conn.execute("DELETE FROM users WHERE id = ?", [user_id])
+        await conn.execute(
+            "INSERT INTO users (id, username, points) VALUES (?, 'newcomer', 1000)", [user_id]
+        )
+        await conn.commit()
+
+    async def test_reused_member_id_never_inherits_reference_credit_or_reversal(self):
+        conn = await app._get_db_conn()
+        await conn.execute("DELETE FROM users WHERE id = 4")
+        await conn.commit()
+        paid = signed_fields(self.refs[3], "tx-before-delete", "2.0000")
+        await offerwall.process_postback(paid, SETTINGS)
+        await self.delete_user_and_reuse_id(3)
+
+        late = signed_fields(self.refs[3], "tx-after-delete", "5.0000")
+        self.assertEqual((await offerwall.process_postback(late, SETTINGS))["state"], "unmatched_credit")
+        reversal = signed_fields(self.refs[3], "tx-before-delete", "-2.0000", status="reversed")
+        self.assertEqual((await offerwall.process_postback(reversal, SETTINGS))["state"], "unmatched_reversed")
+
+        self.assertEqual(await points_service.get_balance(3), 1000)
+        self.assertNotEqual(await offerwall.get_or_create_user_ref(3), self.refs[3])
+
+    async def test_existing_orphan_references_are_cleared_before_id_reuse(self):
+        await offerwall.process_postback(
+            signed_fields(self.refs[3], "tx-orphan", "2.0000"), SETTINGS
+        )
+        conn = await app._get_db_conn()
+        # State of a database written by the previous version: no trigger yet.
+        await conn.execute("DROP TRIGGER IF EXISTS offerwall_forget_deleted_user")
+        await conn.execute("DELETE FROM users WHERE id = 3")
+        await conn.commit()
+
+        await offerwall.ensure_schema()
+
+        self.assertIsNone(await self.row("SELECT 1 AS ok FROM offerwall_user_refs WHERE user_id = 3"))
+        self.assertEqual(
+            await self.row("SELECT user_id FROM offerwall_transactions WHERE transaction_id = 'tx-orphan'"),
+            {"user_id": None},
+        )
+
+    async def test_receipt_purge_is_bounded_per_call(self):
+        conn = await app._get_db_conn()
+        await conn.executemany(
+            "INSERT INTO offerwall_test_receipts VALUES "
+            "('offerwall_gg', ?, 'credited', 'ref', '1', datetime('now', '-200 days'))",
+            [(f"tx-bulk-{i}",) for i in range(1200)],
+        )
+        await conn.commit()
+        count = "SELECT COUNT(*) AS n FROM offerwall_test_receipts"
+        for remaining in (700, 200, 0):
+            await offerwall.ensure_schema()
+            self.assertEqual(await self.row(count), {"n": remaining})
+
+    async def test_schema_initialization_without_users_table_still_succeeds(self):
+        conn = await app._get_db_conn()
+        await conn.execute("DROP TRIGGER IF EXISTS offerwall_forget_deleted_user")
+        await conn.execute("DROP TABLE users")
+        await conn.commit()
+        await offerwall.ensure_schema()
+
+    async def test_http_full_stack_credit_reversal_and_test_notifications(self):
+        credit = signed_fields(self.refs[1], "tx-http-flow", "2.5000")
+        reversal = signed_fields(self.refs[1], "tx-http-flow", "-2.5000", status="reversed")
+        steps = (
+            (dict(credit, test="1"), 0, 0),
+            (credit, 250, 1),
+            (credit, 250, 1),
+            (dict(reversal, test="1"), 250, 1),
+            (reversal, 0, 2),
+            (reversal, 0, 2),
+            (credit, 0, 2),
+        )
+        for fields, balance, history in steps:
+            response = await self.request_callback(fields)
+            self.assertEqual((response.status_code, response.text), (200, "OK"))
+            self.assertEqual(await points_service.get_balance(1), balance)
+            self.assertEqual(await points_service.count_history(1), history)
 
     async def test_http_short_dashboard_test_ref_is_accepted_without_database_writes(self):
         fields = signed_fields("dashboard", "tx-http-short-test", "2.5000", test="1")
@@ -387,16 +533,12 @@ class OfferwallGGTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await points_service.get_balance(1), 0)
         self.assertEqual(await points_service.count_history(1), 0)
 
-    async def test_http_long_user_ref_test_flag_is_rejected_without_database_writes(self):
+    async def test_http_test_flag_with_bad_signature_is_rejected(self):
         fields = signed_fields(self.refs[1], "tx-long-test", "3.0000", test="1")
-        before_transactions = await self.row("SELECT COUNT(*) AS n FROM offerwall_transactions")
-        before_events = await self.row("SELECT COUNT(*) AS n FROM offerwall_events")
-        response = await self.request_callback_direct(fields)
-        self.assertEqual((response.status_code, response.body), (400, b"invalid callback"))
-        self.assertEqual(await points_service.get_balance(1), 0)
+        fields["signature"] = "0" * 64
+        response = await self.request_callback(fields)
+        self.assertEqual(response.status_code, 403)
         self.assertEqual(await points_service.count_history(1), 0)
-        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_transactions"), before_transactions)
-        self.assertEqual(await self.row("SELECT COUNT(*) AS n FROM offerwall_events"), before_events)
 
     async def test_normal_user_ref_length_boundaries_remain_accepted(self):
         for user_ref, transaction_id in (("A" * 16, "tx-ref-min-16"), ("B" * 128, "tx-ref-max-128")):
