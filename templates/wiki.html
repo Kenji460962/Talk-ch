@@ -83,11 +83,6 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
 @keyframes pop{0%{transform:scale(.4) rotate(-20deg)}100%{transform:scale(1) rotate(0)}}
 @media(prefers-reduced-motion:reduce){.like.pop svg{animation:none}}
 
-.spoiler{cursor:pointer;border-radius:2px;padding:0 2px}
-.spoiler:not(.open),.spoiler:not(.open) *{background:var(--text);color:transparent!important;text-decoration:none}
-.spoiler:not(.open) *{pointer-events:none}
-.spoiler:not(.open) img{visibility:hidden}
-.spoiler.open{background:var(--line)}
 @media(max-width:600px){.wimg.left,.wimg.right{float:none;margin-left:auto;margin-right:auto}}
 @media(max-width:760px){main{padding:14px 16px 40px}.art,.cols{display:block}.toc{position:static;max-height:none;margin-bottom:20px}}
 </style>
@@ -230,7 +225,7 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
       <p><small id="imgMsg" role="status">挿入済みの画像の文字にカーソルを置くと、その設定を読み込んで変更できます。</small></p>
     </details>
     <textarea name="body" aria-label="本文" maxlength="30000" required>{{ text }}</textarea>
-    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き、-文字- は伏せ字<br>画像: [[画像:番号|幅|位置|枠なし|説明]](例 [[画像:3|40%|右|校舎の写真]])。幅は 小・中・大・最大・300px・40%、位置は 左・右・中央</small></p>
+    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き、-文字- は取り消し線<br>画像: [[画像:番号|幅|位置|枠なし|説明]](例 [[画像:3|40%|右|校舎の写真]])。幅は 小・中・大・最大・300px・40%、位置は 左・右・中央</small></p>
     <p><input name="cats" value="{{ cats or '' }}" placeholder="カテゴリ（任意。複数は「、」で区切る）" aria-label="カテゴリ"></p>
     <p><input name="summary" value="{{ summary }}" placeholder="編集内容の要約(任意)" aria-label="編集内容の要約" maxlength="100"></p>
     <button name="action" value="preview">プレビュー</button>
@@ -402,20 +397,5 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
   {% else %}<p>申請はありません。</p>{% endfor %}
 {% endif %}
 </main>
-<script>
-(() => {
-  function toggle(e) {
-    const s = e.target.closest('.spoiler');
-    if (!s) return;
-    if (e.type === 'keydown') {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-    } else if (s.classList.contains('open') && e.target.closest('a')) return;
-    e.preventDefault();
-    s.classList.toggle('open');
-  }
-  document.addEventListener('click', toggle);
-  document.addEventListener('keydown', toggle);
-})();
-</script>
 </body>
 </html>
