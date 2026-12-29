@@ -48,6 +48,9 @@ def init(execute_query, templates, get_public_id):
 
 
 async def ensure_tables():
+    # 主キーで「1記事につき1人1回」を保証する
+    await _q("CREATE TABLE IF NOT EXISTS wiki_likes (page_id INTEGER NOT NULL, public_id TEXT NOT NULL, "
+             "created_at TEXT NOT NULL, PRIMARY KEY (page_id, public_id))")
     await _q("CREATE TABLE IF NOT EXISTS wiki_pages (id INTEGER PRIMARY KEY AUTOINCREMENT, "
              "title TEXT NOT NULL UNIQUE, deleted INTEGER NOT NULL DEFAULT 0)")
     await _q("CREATE TABLE IF NOT EXISTS wiki_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -276,7 +279,8 @@ async def article(request: Request, title: str, rev: int = 0, err: int = 0):
         if old:
             page = {**page, **old[0], 'old': True}
     body, toc = render(page['body'], await _titles())
-    return _page(request, 'article', me, title=title, page=page, body=body, toc=toc,
+    like = (await _likes(page['pid'], me['pid']))
+    return _page(request, 'article', me, like=like, title=title, page=page, body=body, toc=toc,
                  cats=split_cats(page['body'])[1], err=err)
 
 
@@ -402,7 +406,7 @@ async def requests_decide(request: Request):
 
 @router.get('/wiki/category/{name}')
 async def category(request: Request, name: str):
-    return _page(request, 'category', await _me(request), title='カテゴリ: ' + name,
+    return _page(request, 'category', await _me(request), title='カテゴリ: ' + name, category=name,
                  names=(await _categories()).get(name, []))
 
 
@@ -497,3 +501,45 @@ async def image_delete(request: Request):
         if image_id.isdecimal():
             await _q("DELETE FROM wiki_images WHERE id = ?", [int(image_id)])
     return _go('/wiki/images')
+
+
+@router.post('/wiki/category/delete')
+async def category_delete(request: Request):
+    """全記事からそのカテゴリを外す。記事は残り、各記事の履歴にも記録する。"""
+    me = await _me(request)
+    if not me['staff']:
+        return _go('/wiki')
+    name = str((await request.form()).get('name', ''))
+    async with _lock:
+        for title in (await _categories()).get(name, []):
+            page = await _latest(title)
+            if not page:
+                continue
+            text, names = split_cats(page['body'])
+            body = text + ''.join(f'\n[[カテゴリ:{c}]]' for c in names if c != name)
+            await _q("INSERT INTO wiki_revisions (page_id, body, summary, username, created_at) VALUES (?, ?, ?, ?, ?)",
+                     [page['pid'], body, f'カテゴリ「{name}」を削除', me['name'], _now()])
+    return _go('/wiki')
+
+
+async def _likes(page_id, public_id):
+    rows = await _q("SELECT COUNT(*) AS n, COALESCE(SUM(public_id = ?), 0) AS mine FROM wiki_likes "
+                    "WHERE page_id = ?", [public_id or '', page_id])
+    return {'count': rows[0]['n'], 'mine': bool(rows[0]['mine'])}
+
+
+@router.post('/wiki/like')
+async def like_article(request: Request):
+    me = await _me(request)
+    title = str((await request.form()).get('title', ''))
+    wants_json = 'application/json' in request.headers.get('accept', '')
+    if not me['pid']:
+        return JSONResponse({'error': 'ログインが必要です。'}, status_code=401) if wants_json else _go('/login')
+    page = await _latest(title)
+    if not page:
+        return JSONResponse({'error': '記事がありません。'}, status_code=404) if wants_json else _go('/wiki')
+    await _q("INSERT OR IGNORE INTO wiki_likes (page_id, public_id, created_at) VALUES (?, ?, ?)",
+             [page['pid'], me['pid'], _now()])
+    if wants_json:
+        return JSONResponse(await _likes(page['pid'], me['pid']))
+    return _go(_url(title))
