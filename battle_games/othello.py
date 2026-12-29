@@ -1,5 +1,6 @@
 """オセロ(2人対戦)。ロジックとルート。登録は battle_games/__init__.py の register_all() から。"""
 from datetime import datetime
+from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
@@ -71,13 +72,19 @@ def _othello_apply(board, player, r, c):
     return ''.join(a)
 
 
-@router.get('/game')
+@router.get('/othello')
 async def game_lobby(request: Request):
-    resp = templates.TemplateResponse(request, 'game.html', {'room': None, 'my_color': None})
+    resp = templates.TemplateResponse(request, 'othello.html', {'room': None, 'my_color': None})
     return _cookie_response(request, resp, _game_token(request))
 
 
-@router.post('/game/create')
+@router.get('/game', include_in_schema=False)
+async def legacy_game_lobby():
+    return RedirectResponse(url='/othello', status_code=308)
+
+
+@router.post('/game/create', include_in_schema=False)
+@router.post('/othello/create')
 async def game_create(request: Request):
     token = _game_token(request)
     name = await _game_name(request)
@@ -90,16 +97,16 @@ async def game_create(request: Request):
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
         [code, token, name, member_id, None, None, _initial_othello(), 'B', 'waiting', None, now, now]
     )
-    resp = RedirectResponse(url=f'/game/{code}', status_code=303)
+    resp = RedirectResponse(url=f'/othello/{code}', status_code=303)
     return _cookie_response(request, resp, token)
 
 
-@router.get('/game/{room_code}')
+@router.get('/othello/{room_code}')
 async def game_room(request: Request, room_code: str):
     code = room_code.upper()
     rows = await execute_query('SELECT * FROM othello_rooms WHERE room_code=? LIMIT 1', [code])
     if not rows:
-        return RedirectResponse(url='/game')
+        return RedirectResponse(url='/othello')
     room = rows[0]
     token = _game_token(request)
     my_color = 'B' if room.get('black_token') == token else ('W' if room.get('white_token') == token else None)
@@ -116,11 +123,17 @@ async def game_room(request: Request, room_code: str):
         room = rows[0]
         my_color = 'W' if room.get('white_token') == token else my_color
 
-    resp = templates.TemplateResponse(request, 'game.html', {'room': room, 'my_color': my_color})
+    resp = templates.TemplateResponse(request, 'othello.html', {'room': room, 'my_color': my_color})
     return _cookie_response(request, resp, token)
 
 
-@router.post('/game/{room_code}/join')
+@router.get('/game/{room_code}', include_in_schema=False)
+async def legacy_game_room(room_code: str):
+    return RedirectResponse(url=f'/othello/{quote(room_code, safe="")}', status_code=308)
+
+
+@router.post('/game/{room_code}/join', include_in_schema=False)
+@router.post('/othello/{room_code}/join')
 async def game_join(request: Request, room_code: str):
     code = room_code.upper()
     rows = await execute_query('SELECT * FROM othello_rooms WHERE room_code=? LIMIT 1', [code])
@@ -140,7 +153,8 @@ async def game_join(request: Request, room_code: str):
     return {'success': True}
 
 
-@router.get('/api/game/{room_code}/state')
+@router.get('/api/game/{room_code}/state', include_in_schema=False)
+@router.get('/api/othello/{room_code}/state')
 async def game_state(request: Request, room_code: str):
     rows = await execute_query('SELECT * FROM othello_rooms WHERE room_code=? LIMIT 1', [room_code.upper()])
     if not rows:
@@ -173,7 +187,8 @@ async def game_state(request: Request, room_code: str):
     return await attach_last_move(request, 'othello', r['room_code'], board, out)
 
 
-@router.post('/game/{room_code}/move')
+@router.post('/game/{room_code}/move', include_in_schema=False)
+@router.post('/othello/{room_code}/move')
 async def game_move(request: Request, room_code: str):
     code = room_code.upper()
     rows = await execute_query('SELECT * FROM othello_rooms WHERE room_code=? LIMIT 1', [code])
@@ -230,7 +245,8 @@ async def game_move(request: Request, room_code: str):
     return {'success': True}
 
 
-@router.post('/game/{room_code}/resign')
+@router.post('/game/{room_code}/resign', include_in_schema=False)
+@router.post('/othello/{room_code}/resign')
 async def game_resign(request: Request, room_code: str):
     """オセロ: 対局中の参加者が降参する。相手の勝ちとして終了し、レーティングは通常の敗北と同じ。"""
     code = room_code.upper()
@@ -263,8 +279,8 @@ async def game_resign(request: Request, room_code: str):
 
 
 GAME = Game(
-    key='othello', label='オセロ', router=router, lobby_path='/game',
-    room_meta={'table': 'othello_rooms', 'a': 'black', 'b': 'white', 'path': '/game/',
+    key='othello', label='オセロ', router=router, lobby_path='/othello',
+    room_meta={'table': 'othello_rooms', 'a': 'black', 'b': 'white', 'path': '/othello/',
                'label_a': '黒', 'label_b': '白'},
     has_in_check_col=False,
 )
