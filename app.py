@@ -12235,6 +12235,13 @@ app.add_middleware(HttpConcurrencyLimit, limit=100, max_wait=0.25, max_queue=50)
 app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
 
 
+# --- Wiki ---
+import wiki
+wiki.init(execute_query, templates, get_member_public_id)
+app.include_router(wiki.router)
+app.on_event('startup')(wiki.ensure_tables)
+
+
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
     try:
