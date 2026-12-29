@@ -3036,7 +3036,7 @@ html[data-theme="dark"] #ranking-panel .rank-3 .rr-rank { color:#f59e0b; }
     const status = document.getElementById('ranking-status');
     const me = document.getElementById('ranking-me');
     const games = [...panel.querySelectorAll('[data-game]')];
-    const playUrls = { othello: '/game', chess: '/chess', tetris: '/tetris', breakout: '/breakout' };
+    const playUrls = { othello: '/othello', chess: '/chess', tetris: '/tetris', breakout: '/breakout' };
     let game = 'othello';
     if (!panel) return;
     let mode = 'games', sequence = 0, controller;
