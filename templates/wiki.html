@@ -31,7 +31,16 @@ h3{font-size:18px;margin:24px 0 8px}
 .toc a{display:flex;gap:10px;padding:5px 0;border-bottom:1px solid var(--line);color:var(--text)}
 .toc a.l3{padding-left:18px}
 .toc span{color:var(--muted);font-variant-numeric:tabular-nums}
-.prose>p:first-child{font-size:17px}
+.prose>p:first-of-type{font-size:17px}
+figure.img{max-width:100%;margin:6px auto 14px;padding:4px;border:1px solid var(--line);font-size:13px}
+.img img{display:block;width:100%;height:auto}
+.img.s{width:200px}.img.m{width:320px}.img.l{width:640px}
+.img.r{float:right;clear:right;margin-left:20px}.img.le{float:left;clear:left;margin-right:20px}
+.prose ul,.prose ol{overflow:hidden}
+.prose h2,.cats,.meta{clear:both}
+fieldset{display:grid;gap:8px;margin:0 0 16px;padding:10px 14px;border:1px solid var(--line)}
+select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);padding:6px}
+@media(max-width:560px){.img.r,.img.le{float:none;margin-left:auto;margin-right:auto}}
 .tabs{display:flex;border-bottom:1px solid var(--line);margin-bottom:16px;font-size:14px}
 .tabs a{padding:4px 16px;margin-bottom:-1px;color:var(--muted);border-bottom:3px solid transparent}
 .tabs a:first-child{margin-right:auto}
@@ -140,11 +149,20 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
   <h1>{{ '記事の編集' if base else '新しい記事' }}</h1>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   {% if preview %}<h2>プレビュー</h2>{{ preview }}<hr>{% endif %}
+  <fieldset>
+    <legend>画像を入れる</legend>
+    <input type="file" id="pf" accept="image/jpeg,image/png,image/webp,image/gif" aria-label="画像ファイル">
+    <div>位置 <select id="pp"><option>右</option><option>左</option><option>中央</option></select>
+    大きさ <select id="ps"><option>中</option><option>小</option><option>大</option></select></div>
+    <input id="pc" placeholder="画像の説明（任意）" aria-label="画像の説明">
+    <button type="button" id="pb">カーソルの位置に挿入</button>
+    <small id="pm">先に本文の入れたい場所をタップしてから押してください。</small>
+  </fieldset>
   <form method="post" action="/wiki/edit" enctype="multipart/form-data">
     <input type="hidden" name="base" value="{{ base }}">
     <p><input name="title" value="{{ title }}" placeholder="記事名" aria-label="記事名" maxlength="60" required {{ 'readonly' if base }}></p>
     <textarea name="body" aria-label="本文" maxlength="30000" required>{{ text }}</textarea>
-    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き</small></p>
+    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き。画像の行は切り取って別の段落へ移せます（右・左・中央、小・中・大は書き換えられます）</small></p>
     <p><input name="cats" value="{{ cats or '' }}" placeholder="カテゴリ（任意。複数は「、」で区切る）" aria-label="カテゴリ"></p>
     <p><input name="summary" value="{{ summary }}" placeholder="編集内容の要約(任意)" aria-label="編集内容の要約" maxlength="100"></p>
     <button name="action" value="preview">プレビュー</button>
@@ -180,5 +198,29 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
   {% else %}<p>申請はありません。</p>{% endfor %}
 {% endif %}
 </main>
+{% if view == 'edit' %}
+<script>
+const $ = id => document.getElementById(id);
+$('pb').onclick = async () => {
+  const f = $('pf').files[0], ta = document.querySelector('textarea[name=body]'), msg = $('pm');
+  if (!f) { msg.textContent = '画像を選んでください。'; return; }
+  $('pb').disabled = true; msg.textContent = 'アップロード中…';
+  try {
+    const data = new FormData();
+    data.append('image', f, 'wiki.' + f.name.split('.').pop().toLowerCase());
+    const r = await fetch('/wiki/upload', {method: 'POST', body: data});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.name) throw new Error(j.error || 'アップロードに失敗しました（' + r.status + '）。');
+    const caption = $('pc').value.replace(/[\[\]|]/g, '');
+    const at = ta.selectionStart, before = ta.value.slice(0, at);
+    const tag = `[[画像:${j.name}|${$('pp').value}|${$('ps').value}|${caption}]]`;
+    ta.setRangeText((before && !before.endsWith('\n') ? '\n' : '') + tag + '\n', at, ta.selectionEnd, 'end');
+    msg.textContent = '挿入しました。プレビューで見た目を確認できます。';
+    $('pf').value = ''; $('pc').value = '';
+  } catch (e) { msg.textContent = e.message; }
+  $('pb').disabled = false;
+};
+</script>
+{% endif %}
 </body>
 </html>
