@@ -538,8 +538,13 @@ async def like_article(request: Request):
     page = await _latest(title)
     if not page:
         return JSONResponse({'error': '記事がありません。'}, status_code=404) if wants_json else _go('/wiki')
-    await _q("INSERT OR IGNORE INTO wiki_likes (page_id, public_id, created_at) VALUES (?, ?, ?)",
-             [page['pid'], me['pid'], _now()])
+    # 押してあれば取り消し、なければ追加する
+    async with _lock:
+        if (await _likes(page['pid'], me['pid']))['mine']:
+            await _q("DELETE FROM wiki_likes WHERE page_id = ? AND public_id = ?", [page['pid'], me['pid']])
+        else:
+            await _q("INSERT OR IGNORE INTO wiki_likes (page_id, public_id, created_at) VALUES (?, ?, ?)",
+                     [page['pid'], me['pid'], _now()])
     if wants_json:
         return JSONResponse(await _likes(page['pid'], me['pid']))
     return _go(_url(title))
