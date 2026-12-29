@@ -123,14 +123,12 @@ def _image(number, options):
             f'<a href="/wiki/img/{number}" target="_blank">'
             f'<img src="/wiki/img/{number}" alt="{text}" loading="lazy"></a>{cap}</span>')
 
-# 伏せ字: -文字-。日付・電話番号・英単語のハイフンは対象外。HTMLタグの中は飛ばす
-SPOILER = re.compile(r'(<a [^>]*>https?://[^<]*</a>|<[^>]*>)|(?<![A-Za-z0-9\-])-(?![\s\-])((?:<(?!br>)[^>]*>|[^<])+?)(?<![\s\-])-(?![A-Za-z0-9\-])')
+# 取り消し線: -文字-。日付・電話番号・英単語のハイフンは対象外。HTMLタグの中は飛ばす
+STRIKE = re.compile(r'(<a [^>]*>https?://[^<]*</a>|<[^>]*>)|(?<![A-Za-z0-9\-])-(?![\s\-])((?:<(?!br>)[^>]*>|[^<])+?)(?<![\s\-])-(?![A-Za-z0-9\-])')
 
 
-def _spoiler(m):
-    if m[1]:
-        return m[1]
-    return f'<span class="spoiler" role="button" tabindex="0" title="押すと表示">{m[2]}</span>'
+def _strike(m):
+    return m[1] or f'<s>{m[2]}</s>'
 
 
 def _inline(text, titles):
@@ -163,7 +161,7 @@ def _inline(text, titles):
     text = TOKEN.sub(link, html.escape(text, quote=False))   # 先にエスケープしてから記法を変換
     text = re.sub(r"'''(.+?)'''", r'<b>\1</b>', text)
     text = re.sub(r"''(.+?)''", r'<i>\1</i>', text)
-    return SPOILER.sub(_spoiler, text)
+    return STRIKE.sub(_strike, text)
 
 
 def render(body, titles):
@@ -187,7 +185,7 @@ def render(body, titles):
             flush()
             if h:
                 level, anchor = len(h[1]), f's{len(toc) + 1}'
-                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', SPOILER.sub(lambda m: '■■■', IMG.sub('', h[2])))))
+                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', STRIKE.sub(lambda m: m[1] or m[2], IMG.sub('', h[2])))))
                 out.append(f'<h{level} id="{anchor}">{_inline(h[2], titles)}</h{level}>')
             continue
         kind = 'ul' if line.startswith('*') else 'ol' if line.startswith('#') else 'p'
