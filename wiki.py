@@ -1,0 +1,258 @@
+"""talk-ch Wiki。閲覧は誰でも、編集は運営と承認された会員のみ。"""
+import asyncio
+import html
+import re
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
+
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
+from markupsafe import Markup
+
+router = APIRouter()
+_q = _templates = _public_id = None
+_lock = asyncio.Lock()   # workerは1つなので、これで同時保存を防げる
+
+STAFF_ROLES = ('admin', 'sub_admin', 'pr', 'proposal', 'log', 'patrol', 'dev')
+APPROVER_ROLES = STAFF_ROLES   # 申請を承認できる役職。管理者だけにするなら ('admin',)
+BAD_TITLE = re.compile(r'[\[\]#?/\\<>|{}\x00-\x1f]')
+TOKEN = re.compile(r'\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]|(https?://[^\s<>"\'\[\]|]+)')
+
+
+def init(execute_query, templates, get_public_id):
+    global _q, _templates, _public_id
+    _q, _templates, _public_id = execute_query, templates, get_public_id
+
+
+async def ensure_tables():
+    await _q("CREATE TABLE IF NOT EXISTS wiki_pages (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+             "title TEXT NOT NULL UNIQUE, deleted INTEGER NOT NULL DEFAULT 0)")
+    await _q("CREATE TABLE IF NOT EXISTS wiki_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+             "page_id INTEGER NOT NULL, body TEXT NOT NULL, summary TEXT, username TEXT, created_at TEXT NOT NULL)")
+    await _q("CREATE INDEX IF NOT EXISTS idx_wiki_rev ON wiki_revisions(page_id, id)")
+    await _q("CREATE TABLE IF NOT EXISTS wiki_editors (public_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
+             "reason TEXT, decided_by TEXT, updated_at TEXT NOT NULL)")
+
+
+def _now():
+    return datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M')
+
+
+async def _me(request):
+    me = dict(pid=None, name='', status=None, staff=False, approver=False, can_edit=False, pending=0)
+    if not request.session.get('member_id'):
+        return me
+    pid = await _public_id(request)
+    rows = await _q("SELECT u.username, w.status FROM users u LEFT JOIN wiki_editors w "
+                    "ON w.public_id = u.public_id WHERE u.id = ? AND u.public_id = ?",
+                    [request.session.get('member_id'), pid])
+    if not rows:
+        return me
+    role = request.session.get('staff_role')
+    me.update(pid=pid, name=rows[0]['username'], status=rows[0]['status'],
+              staff=role in STAFF_ROLES, approver=role in APPROVER_ROLES)
+    me['can_edit'] = me['staff'] or me['status'] == 'approved'
+    if me['approver']:
+        res = await _q("SELECT COUNT(*) AS n FROM wiki_editors WHERE status = 'pending'")
+        me['pending'] = res[0]['n'] if res else 0
+    return me
+
+
+def _inline(text, titles):
+    def link(m):
+        if m[3]:
+            return f'<a href="{m[3]}" target="_blank" rel="noopener noreferrer nofollow">{m[3]}</a>'
+        name = html.unescape(m[1]).strip()
+        new = '' if name in titles else ' class="new"'
+        return f'<a href="/wiki/p/{quote(name, safe="")}"{new}>{m[2] or m[1]}</a>'
+    text = TOKEN.sub(link, html.escape(text, quote=False))   # 先にエスケープしてから記法を変換
+    text = re.sub(r"'''(.+?)'''", r'<b>\1</b>', text)
+    return re.sub(r"''(.+?)''", r'<i>\1</i>', text)
+
+
+def render(body, titles):
+    out, toc, buf, tag = [], [], [], None
+
+    def flush():
+        if buf:
+            if tag == 'p':
+                out.append('<p>' + '<br>'.join(buf) + '</p>')
+            else:
+                out.append(f'<{tag}>' + ''.join(f'<li>{x}</li>' for x in buf) + f'</{tag}>')
+            buf.clear()
+
+    for line in body.split('\n'):
+        h = re.match(r'^(={2,3})\s*(.+?)\s*\1\s*$', line)
+        if h or not line.strip():
+            flush()
+            if h:
+                level, anchor = len(h[1]), f's{len(toc) + 1}'
+                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', h[2])))
+                out.append(f'<h{level} id="{anchor}">{_inline(h[2], titles)}</h{level}>')
+            continue
+        kind = 'ul' if line.startswith('*') else 'ol' if line.startswith('#') else 'p'
+        if kind != tag:
+            flush()
+            tag = kind
+        buf.append(_inline(line if kind == 'p' else line[1:].strip(), titles))
+    flush()
+    return Markup(''.join(out)), toc
+
+
+async def _titles():
+    return {r['title'] for r in await _q("SELECT title FROM wiki_pages WHERE deleted = 0")}
+
+
+async def _latest(title):
+    rows = await _q("SELECT p.id AS pid, r.id AS rev, r.body, r.username, r.created_at FROM wiki_pages p "
+                    "JOIN wiki_revisions r ON r.page_id = p.id WHERE p.title = ? AND p.deleted = 0 "
+                    "ORDER BY r.id DESC LIMIT 1", [title])
+    return rows[0] if rows else None
+
+
+def _page(request, view, me, **ctx):
+    return _templates.TemplateResponse(request, 'wiki.html', {'view': view, 'me': me, **ctx})
+
+
+def _go(url):
+    return RedirectResponse(url, status_code=303)
+
+
+@router.get('/wiki')
+async def index(request: Request, q: str = ''):
+    q = q.strip()[:60]
+    pages = await _q(
+        "SELECT p.title FROM wiki_pages p WHERE p.deleted = 0 AND (? = '' OR instr(lower(p.title), lower(?)) "
+        "OR instr(lower((SELECT body FROM wiki_revisions WHERE page_id = p.id ORDER BY id DESC LIMIT 1)), lower(?))) "
+        "ORDER BY p.title LIMIT 500", [q, q, q])
+    recent = await _q("SELECT p.title, r.username, r.summary, r.created_at FROM wiki_revisions r "
+                      "JOIN wiki_pages p ON p.id = r.page_id WHERE p.deleted = 0 ORDER BY r.id DESC LIMIT 10")
+    return _page(request, 'index', await _me(request), q=q, pages=pages, recent=recent)
+
+
+@router.get('/wiki/random')
+async def random_page():
+    rows = await _q("SELECT title FROM wiki_pages WHERE deleted = 0 ORDER BY RANDOM() LIMIT 1")
+    return _go('/wiki/p/' + quote(rows[0]['title'], safe='') if rows else '/wiki')
+
+
+@router.get('/wiki/p/{title}')
+async def article(request: Request, title: str, rev: int = 0):
+    me = await _me(request)
+    page = await _latest(title)
+    if not page:
+        return _page(request, 'missing', me, title=title)
+    if rev and rev != page['rev']:
+        old = await _q("SELECT id AS rev, body, username, created_at FROM wiki_revisions "
+                       "WHERE id = ? AND page_id = ?", [rev, page['pid']])
+        if old:
+            page = {**page, **old[0], 'old': True}
+    body, toc = render(page['body'], await _titles())
+    return _page(request, 'article', me, title=title, page=page, body=body, toc=toc)
+
+
+@router.get('/wiki/history/{title}')
+async def history(request: Request, title: str):
+    revs = await _q("SELECT r.id, r.username, r.summary, r.created_at, length(r.body) AS size "
+                    "FROM wiki_revisions r JOIN wiki_pages p ON p.id = r.page_id "
+                    "WHERE p.title = ? AND p.deleted = 0 ORDER BY r.id DESC LIMIT 200", [title])
+    return _page(request, 'history', await _me(request), title=title, revs=revs)
+
+
+@router.get('/wiki/edit')
+async def edit_form(request: Request, title: str = '', rev: int = 0):
+    me = await _me(request)
+    if not me['can_edit']:
+        return _go('/wiki/apply')
+    page = await _latest(title) if title else None
+    text, summary = page['body'] if page else '', ''
+    if page and rev:
+        old = await _q("SELECT body FROM wiki_revisions WHERE id = ? AND page_id = ?", [rev, page['pid']])
+        if old:
+            text, summary = old[0]['body'], '過去の版に差し戻し'
+    return _page(request, 'edit', me, title=title, text=text, summary=summary, base=page['rev'] if page else 0)
+
+
+@router.post('/wiki/edit')
+async def edit_save(request: Request):
+    me = await _me(request)
+    if not me['can_edit']:
+        return _go('/wiki/apply')
+    f = await request.form()
+    title = str(f.get('title', '')).strip()
+    text = str(f.get('body', '')).replace('\r\n', '\n')
+    summary = str(f.get('summary', '')).strip()[:100]
+    base = str(f.get('base', ''))
+    base = int(base) if base.isdecimal() else 0
+    error, preview = '', None
+    if not title or len(title) > 60 or title in ('.', '..') or BAD_TITLE.search(title):
+        error = '記事名は60文字以内で、[ ] # ? / \\ < > | { } は使えません。'
+    elif not text.strip() or len(text) > 30000:
+        error = '本文は1〜30000文字で入力してください。'
+    elif f.get('action') == 'preview':
+        preview = render(text, await _titles())[0]
+    else:
+        async with _lock:
+            found = await _q("SELECT id, deleted FROM wiki_pages WHERE title = ?", [title])
+            page = await _latest(title)
+            if found and found[0]['deleted'] and not me['staff']:
+                error = 'この記事は削除されています。作り直せるのは運営だけです。'
+            elif (page['rev'] if page else 0) != base:
+                error = '同じ記事が先に更新されています。最新の内容を別タブで確認して取り込んでから、もう一度保存してください。'
+                base = page['rev'] if page else 0
+            else:
+                if not found:
+                    await _q("INSERT INTO wiki_pages (title) VALUES (?)", [title])
+                    found = await _q("SELECT id FROM wiki_pages WHERE title = ?", [title])
+                await _q("INSERT INTO wiki_revisions (page_id, body, summary, username, created_at) "
+                         "VALUES (?, ?, ?, ?, ?)", [found[0]['id'], text, summary, me['name'], _now()])
+                await _q("UPDATE wiki_pages SET deleted = 0 WHERE id = ?", [found[0]['id']])
+                return _go('/wiki/p/' + quote(title, safe=''))
+    return _page(request, 'edit', me, title=title, text=text, summary=summary, base=base,
+                 error=error, preview=preview)
+
+
+@router.post('/wiki/delete')
+async def delete(request: Request):
+    if (await _me(request))['staff']:
+        f = await request.form()
+        await _q("UPDATE wiki_pages SET deleted = 1 WHERE title = ?", [str(f.get('title', ''))])
+    return _go('/wiki')
+
+
+@router.get('/wiki/apply')
+async def apply_form(request: Request):
+    return _page(request, 'apply', await _me(request))
+
+
+@router.post('/wiki/apply')
+async def apply_send(request: Request):
+    me = await _me(request)
+    reason = str((await request.form()).get('reason', '')).strip()[:500]
+    if me['pid'] and reason and not me['can_edit'] and me['status'] != 'pending':
+        await _q("INSERT INTO wiki_editors (public_id, status, reason, updated_at) VALUES (?, 'pending', ?, ?) "
+                 "ON CONFLICT(public_id) DO UPDATE SET status = 'pending', reason = excluded.reason, "
+                 "updated_at = excluded.updated_at", [me['pid'], reason, _now()])
+    return _go('/wiki/apply')
+
+
+@router.get('/wiki/requests')
+async def requests_list(request: Request):
+    me = await _me(request)
+    if not me['approver']:
+        return _go('/wiki')
+    rows = await _q("SELECT w.public_id, w.status, w.reason, w.decided_by, w.updated_at, u.username "
+                    "FROM wiki_editors w JOIN users u ON u.public_id = w.public_id "
+                    "WHERE w.status IN ('pending', 'approved') ORDER BY w.status DESC, w.updated_at DESC")
+    return _page(request, 'requests', me, rows=rows)
+
+
+@router.post('/wiki/requests')
+async def requests_decide(request: Request):
+    me = await _me(request)
+    if me['approver']:
+        f = await request.form()
+        status = 'approved' if f.get('decision') == 'approve' else 'rejected'
+        await _q("UPDATE wiki_editors SET status = ?, decided_by = ?, updated_at = ? WHERE public_id = ?",
+                 [status, me['name'], _now(), str(f.get('pid', ''))])
+    return _go('/wiki/requests')
