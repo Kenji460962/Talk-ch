@@ -27,6 +27,11 @@ MAX_BODY_BYTES = 16_384
 MAX_DB_AMOUNT_SCALED = (2**63) - 1
 MAX_USER_REF_LENGTH = 128
 MAX_TRANSACTION_ID_LENGTH = 64
+# test=1 receipts are diagnostics only. Expired rows are removed at startup and
+# whenever another test callback arrives; the ledger tables are not affected.
+TEST_RECEIPT_KEEP_DAYS = 180
+# Upper bound per purge so a backlog never holds the shared write lock for long.
+TEST_RECEIPT_PURGE_BATCH = 500
 _AMOUNT_RE = re.compile(r"-?[0-9]+(?:\.[0-9]{1,4})?\Z", re.ASCII)
 _USER_REF_RE = re.compile(r"[A-Za-z0-9_-]{16,128}\Z", re.ASCII)
 _USER_REF_PRE_HMAC_RE = re.compile(r"[A-Za-z0-9_-]{1,128}\Z", re.ASCII)
@@ -204,11 +209,10 @@ def verify_and_parse(fields: Mapping[str, str], secret_key: str) -> dict[str, An
         raise InvalidPostback("invalid_signature")
 
     # Semantic parsing starts only after the exact received strings pass HMAC.
-    # The provider does not sign test, so only use test=1 for the short
-    # Dashboard reference that cannot enter the ordinary callback path.
+    # The dashboard test button sends a signed callback with test=1, which must
+    # be acknowledged without crediting, whatever userId it carries. test is not
+    # covered by the signature, but setting it can only withhold a change.
     if test_flag not in {"0", "1"}:
-        raise InvalidPostback("invalid_test_flag")
-    if test_flag == "1" and len(user_ref) >= 16:
         raise InvalidPostback("invalid_test_flag")
     if test_flag != "1" and len(user_ref) < 16:
         raise InvalidPostback("invalid_user_ref")
@@ -258,6 +262,50 @@ def _calculate_points(amount_scaled: int, settings: Settings) -> int | None:
     if result < 0 or result > MAX_DB_AMOUNT_SCALED:
         raise InvalidPostback("converted_points_out_of_range")
     return result
+
+
+async def _purge_test_receipts(conn: Any) -> None:
+    await conn.execute(
+        "DELETE FROM offerwall_test_receipts WHERE rowid IN ("
+        "SELECT rowid FROM offerwall_test_receipts "
+        "WHERE received_at < datetime('now', ?) LIMIT ?)",
+        [f"-{TEST_RECEIPT_KEEP_DAYS} days", TEST_RECEIPT_PURGE_BATCH],
+    )
+
+
+async def _forget_deleted_users(conn: Any) -> None:
+    """Detach Offerwall.GG rows from deleted members.
+
+    SQLite can hand a deleted member's integer id to a new account, which
+    would then inherit the old reference, its credits and its reversals. A
+    trigger covers every delete path; rows orphaned before it existed are
+    cleaned once, when it is first created.
+    """
+    if not await _fetchone(
+        conn, "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'users'", []
+    ):
+        return
+    if await _fetchone(
+        conn,
+        "SELECT 1 AS ok FROM sqlite_master WHERE type = 'trigger' "
+        "AND name = 'offerwall_forget_deleted_user'",
+        [],
+    ):
+        return
+    await conn.execute(
+        "DELETE FROM offerwall_user_refs WHERE user_id NOT IN (SELECT id FROM users)"
+    )
+    await conn.execute(
+        "UPDATE offerwall_transactions SET user_id = NULL "
+        "WHERE user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)"
+    )
+    await conn.execute("""
+        CREATE TRIGGER offerwall_forget_deleted_user AFTER DELETE ON users
+        BEGIN
+            DELETE FROM offerwall_user_refs WHERE user_id = OLD.id;
+            UPDATE offerwall_transactions SET user_id = NULL WHERE user_id = OLD.id;
+        END
+    """)
 
 
 async def ensure_schema() -> None:
@@ -310,6 +358,22 @@ async def ensure_schema() -> None:
                 UNIQUE(provider, transaction_id, status)
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS offerwall_test_receipts (
+                provider TEXT NOT NULL,
+                transaction_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                user_ref TEXT NOT NULL,
+                currency_amount_text TEXT NOT NULL,
+                received_at TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (provider, transaction_id, status)
+            )
+        """)
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_offerwall_test_receipts_received "
+            "ON offerwall_test_receipts(received_at)"
+        )
+        await _purge_test_receipts(conn)
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_offerwall_transactions_user_created "
             "ON offerwall_transactions(user_id, created_at DESC)"
@@ -322,6 +386,7 @@ async def ensure_schema() -> None:
             "CREATE INDEX IF NOT EXISTS idx_offerwall_transactions_unrecovered "
             "ON offerwall_transactions(unrecovered_points) WHERE unrecovered_points > 0"
         )
+        await _forget_deleted_users(conn)
 
 
 async def get_or_create_user_ref(user_id: int) -> str:
@@ -509,9 +574,20 @@ async def process_postback(fields: Mapping[str, str], settings: Settings) -> dic
         raise RuntimeError("Offerwall.GG postback secret is not configured")
     event = verify_and_parse(fields, settings.secret_key)
 
-    # Dashboard test callbacks are authenticated above but intentionally leave
-    # no transaction/event rows or point-ledger changes in the active database.
+    # test=1 never touches the ledger tables or balances. The flag is unsigned,
+    # so keep a receipt: a real callback altered in transit would be answered
+    # 200 (no retry), and this row is what lets staff find and reconcile it.
+    # A separate table keeps a later real callback for the same id unaffected.
     if event["test"]:
+        async with points_service.transaction() as conn:
+            await _purge_test_receipts(conn)
+            await conn.execute(
+                "INSERT OR IGNORE INTO offerwall_test_receipts "
+                "(provider, transaction_id, status, user_ref, currency_amount_text) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [PROVIDER, event["transaction_id"], event["status"], event["user_ref"],
+                 event["currency_amount_text"]],
+            )
         return {"state": "test_ignored", "duplicate": False}
 
     async with points_service.transaction() as conn:
