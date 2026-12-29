@@ -37,7 +37,8 @@ h3{font-size:18px;margin:24px 0 8px}
 .tabs a:first-child{margin-right:auto}
 .tabs a.on{color:var(--text);font-weight:700;border-color:var(--rule)}
 .cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:40px}
-.cols h2{margin-top:0}
+.cols h2{margin-top:0}.cols h2~h2{margin-top:36px}
+.cats{display:flex;flex-wrap:wrap;gap:4px 16px;padding:8px 14px;border:1px solid var(--line);font-size:14px}
 .list{columns:2 180px;column-gap:24px;list-style:none;padding:0}
 .list li{break-inside:avoid;padding:6px 0;border-bottom:1px dotted var(--muted);font-family:var(--serif);font-size:17px}
 .row{padding:9px 0;border-bottom:1px solid var(--line)}
@@ -78,6 +79,7 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
     <section>
       <h2>索引</h2>
       <ul class="list">{% for p in pages %}<li><a href="/wiki/p/{{ p.title|urlencode }}">{{ p.title }}</a></li>{% else %}<li>記事がありません。</li>{% endfor %}</ul>
+      {% if cats %}<h2>カテゴリ</h2><ul class="list">{% for name, members in cats|dictsort %}<li><a href="/wiki/category/{{ name|urlencode }}">{{ name }}</a> <small>{{ members|length }}件</small></li>{% endfor %}</ul>{% endif %}
     </section>
     <section>
       <h2>最近の更新</h2>
@@ -107,12 +109,19 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
       {% if me.can_edit %}<a href="/wiki/edit?title={{ title|urlencode }}{% if page.old %}&rev={{ page.rev }}{% endif %}">{{ 'この版に戻す' if page.old else '編集' }}</a>{% endif %}
     </nav>
     <h1>{{ title }}</h1>
+    {% if err %}<p class="error">その記事名には変更できません。すでに使われているか、使えない文字が含まれています。</p>{% endif %}
     {% if page.old %}<p class="error">過去の版を表示しています。</p>{% endif %}
     <div class="prose">{{ body }}</div>
+    {% if cats %}<p class="cats"><b>カテゴリ</b>{% for c in cats %}<a href="/wiki/category/{{ c|urlencode }}">{{ c }}</a>{% endfor %}</p>{% endif %}
     <p class="meta">最終更新 {{ page.created_at }}({{ page.username }})</p>
+    {% if me.staff and not page.old %}<details><summary>記事名を変更</summary><form method="post" action="/wiki/rename"><input type="hidden" name="title" value="{{ title }}"><p><input name="new" value="{{ title }}" maxlength="60" aria-label="新しい記事名" required></p><p><button>変更する</button></p></form></details>{% endif %}
     {% if me.staff %}<details><summary>この記事を削除</summary><form method="post" action="/wiki/delete"><input type="hidden" name="title" value="{{ title }}"><p><button>削除する</button></p></form></details>{% endif %}
   </article>
   </div>
+
+{% elif view == 'category' %}
+  <h1>{{ title }}</h1>
+  <ul class="list">{% for t in names %}<li><a href="/wiki/p/{{ t|urlencode }}">{{ t }}</a></li>{% else %}<li>このカテゴリの記事はありません。</li>{% endfor %}</ul>
 
 {% elif view == 'missing' %}
   <h1>{{ title }}</h1>
@@ -135,7 +144,8 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
     <input type="hidden" name="base" value="{{ base }}">
     <p><input name="title" value="{{ title }}" placeholder="記事名" aria-label="記事名" maxlength="60" required {{ 'readonly' if base }}></p>
     <textarea name="body" aria-label="本文" maxlength="30000" required>{{ text }}</textarea>
-    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、[[https://example.com|外部リンク]]、URL単体もリンクになります。行頭の * は箇条書き、# は番号付き</small></p>
+    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き</small></p>
+    <p><input name="cats" value="{{ cats or '' }}" placeholder="カテゴリ（任意。複数は「、」で区切る）" aria-label="カテゴリ"></p>
     <p><input name="summary" value="{{ summary }}" placeholder="編集内容の要約(任意)" aria-label="編集内容の要約" maxlength="100"></p>
     <button name="action" value="preview">プレビュー</button>
     <button class="main" name="action" value="save">保存する</button>
