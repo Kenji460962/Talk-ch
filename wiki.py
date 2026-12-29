@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from markupsafe import Markup
 
 router = APIRouter()
@@ -33,9 +33,31 @@ def _valid(name, limit=60):
 def _url(title):
     return '/wiki/p/' + quote(title, safe='')
 
+IMG = re.compile(r'\[\[画像:([0-9a-f]{32}\.webp)((?:\|[^\[\]|\n]*){0,3})\]\]')
+IMG_POS = {'右': 'r', '左': 'le', '中央': 'c'}
+IMG_SIZE = {'小': 's', '中': 'm', '大': 'l'}
+_app = {}   # app.py の画像処理とR2の設定を参照する
+
+
+def _figure(m, titles):
+    pos, size, caption = 'r', 'm', ''
+    for opt in m[2].split('|')[1:]:
+        opt = opt.strip()
+        if opt in IMG_POS:
+            pos = IMG_POS[opt]
+        elif opt in IMG_SIZE:
+            size = IMG_SIZE[opt]
+        elif opt:
+            caption = opt
+    src = html.escape(f"{_app.get('R2_PUBLIC_URL', '').rstrip('/')}/market/{m[1]}")
+    cap = f'<figcaption>{_inline(caption, titles)}</figcaption>' if caption else ''
+    return (f'<figure class="img {pos} {size}"><a href="{src}" target="_blank" rel="noopener">'
+            f'<img src="{src}" alt="{html.escape(caption)}" loading="lazy"></a>{cap}</figure>')
+
 
 def init(execute_query, templates, get_public_id):
-    global _q, _templates, _public_id
+    global _q, _templates, _public_id, _app
+    _app = get_public_id.__globals__
     _q, _templates, _public_id = execute_query, templates, get_public_id
 
 
@@ -98,6 +120,12 @@ def render(body, titles):
             buf.clear()
 
     for line in CAT.sub('', body).split('\n'):
+        pictures = list(IMG.finditer(line))
+        if pictures:
+            flush()
+            tag = None
+            out.extend(_figure(m, titles) for m in pictures)
+            line = IMG.sub('', line)
         h = re.match(r'^(={2,3})\s*(.+?)\s*\1\s*$', line)
         if h or not line.strip():
             flush()
@@ -327,3 +355,14 @@ async def rename(request: Request):
         await _q("INSERT INTO wiki_revisions (page_id, body, summary, username, created_at) VALUES (?, ?, ?, ?, ?)",
                  [page['pid'], page['body'], f'記事名を「{old}」から「{new}」に変更', me['name'], _now()])
     return _go(_url(new))
+
+
+@router.post('/wiki/upload')
+async def upload(request: Request):
+    if not (await _me(request))['can_edit']:
+        return JSONResponse({'error': '編集権限がありません。'}, status_code=403)
+    url, err = await _app['_market_handle_image'](await request.form(), required=True)
+    if err:
+        messages = {'type': 'JPEG、PNG、WebP、GIFの画像を選んでください。', 'size': '画像が大きすぎます。'}
+        return JSONResponse({'error': messages.get(err, 'アップロードに失敗しました。')}, status_code=400)
+    return JSONResponse({'name': url.rsplit('/', 1)[1]})
