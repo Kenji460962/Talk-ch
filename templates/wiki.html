@@ -135,7 +135,7 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
     <input type="hidden" name="base" value="{{ base }}">
     <p><input name="title" value="{{ title }}" placeholder="記事名" aria-label="記事名" maxlength="60" required {{ 'readonly' if base }}></p>
     <textarea name="body" aria-label="本文" maxlength="30000" required>{{ text }}</textarea>
-    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き</small></p>
+    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、[[https://example.com|外部リンク]]、URL単体もリンクになります。行頭の * は箇条書き、# は番号付き</small></p>
     <p><input name="summary" value="{{ summary }}" placeholder="編集内容の要約(任意)" aria-label="編集内容の要約" maxlength="100"></p>
     <button name="action" value="preview">プレビュー</button>
     <button class="main" name="action" value="save">保存する</button>
