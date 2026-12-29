@@ -35,7 +35,6 @@
   .role-badge.role-log { background: rgba(69, 112, 255, 0.1); color: #4570FF; }
   .role-badge.role-patrol { background: rgba(147, 51, 234, 0.1); color: #9333EA; }
   .role-badge.role-dev { background: rgba(234, 179, 8, 0.15); color: #ca8a04; }
-  .wiki-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
   .wiki-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
     background: rgba(99, 102, 241, 0.12); color: #4f46e5; border: 1px solid rgba(99, 102, 241, 0.25); }
   .edit-link {
@@ -134,6 +133,11 @@
   .thread-list-empty { padding: 0 14px 12px; font-size: 13px; color: var(--text-muted); }
   .back-link { display: inline-block; margin-top: 20px; font-size: 13px; color: var(--primary); text-decoration: none; }
 
+  /* ---- バッジ ---- */
+  .badge-box { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 22px; padding: 12px 14px;
+    border: 1px solid var(--card-border); border-radius: var(--radius); }
+  .badge-empty { font-size: 12.5px; color: var(--text-muted); }
+
   /* ---- ポイント(本人のみ表示) ---- */
   .points-box {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -169,9 +173,6 @@
           <div class="head-text">
             <h1 class="username">{{ profile_user.username }}</h1>
             {% if role_badge %}<span class="role-badge {{ role_badge.cls }}">{{ role_badge.label }}</span>{% endif %}
-            {% if wiki_badges %}<div class="wiki-badges" aria-label="Wikiバッジ">
-              {% for badge in wiki_badges %}<span class="wiki-badge" title="{{ badge.title }}">{{ badge.label }}</span>{% endfor %}
-            </div>{% endif %}
           </div>
         </div>
         {% if is_own_profile %}
@@ -221,6 +222,13 @@
         <span class="points-box-link">ポイント履歴を見る ›</span>
       </a>
       {% endif %}
+
+      <div class="section-title">バッジ</div>
+      <div class="badge-box">
+        {% for badge in wiki_badges %}<span class="wiki-badge" title="{{ badge.title }}">{{ badge.label }}</span>
+        {% else %}<span class="badge-empty">まだバッジはありません</span>
+        {% endfor %}
+      </div>
 
       <div class="section-title">ショップ</div>
       <a class="shop-link" href="/market/shop/{{ profile_user.public_id }}">
