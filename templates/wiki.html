@@ -77,7 +77,7 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
 .likerow{clear:both;margin:24px 0}
 .like{display:inline-flex;align-items:center;gap:10px;padding:8px 20px;border:1px solid var(--line);border-radius:999px;color:var(--text);font-size:17px}
 .like svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
-.like.done{color:var(--primary);border-color:var(--primary);cursor:default}
+.like.done{color:var(--primary);border-color:var(--primary)}
 .like.done svg{fill:currentColor}
 .like.pop svg{animation:pop .5s cubic-bezier(.34,1.8,.64,1)}
 @keyframes pop{0%{transform:scale(.4) rotate(-20deg)}100%{transform:scale(1) rotate(0)}}
@@ -148,7 +148,7 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
     <div class="likerow">
     {% if me.pid %}
       <form method="post" action="/wiki/like" id="likeForm"><input type="hidden" name="title" value="{{ title }}">
-        <button class="like{{ ' done' if like.mine }}" aria-label="いいね" aria-pressed="{{ 'true' if like.mine else 'false' }}" {{ 'disabled' if like.mine }}>{{ thumb }}<span>{{ like.count }}</span></button></form>
+        <button class="like{{ ' done' if like.mine }}" aria-label="いいね" aria-pressed="{{ 'true' if like.mine else 'false' }}">{{ thumb }}<span>{{ like.count }}</span></button></form>
     {% else %}
       <a class="like" href="/login" title="ログインすると押せます">{{ thumb }}<span>{{ like.count }}</span></a>
     {% endif %}
@@ -164,11 +164,13 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
         if (!res.ok) throw new Error();
         const data = await res.json();
         button.querySelector('span').textContent = data.count;
-        button.classList.add('done', 'pop');
-        button.setAttribute('aria-pressed', 'true');
+        button.classList.toggle('done', data.mine);
+        button.classList.toggle('pop', data.mine);
+        button.setAttribute('aria-pressed', String(data.mine));
       } catch {
-        button.disabled = false;
         alert('押せませんでした。もう一度試してください。');
+      } finally {
+        button.disabled = false;
       }
     });
     </script>
