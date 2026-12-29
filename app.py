@@ -12232,7 +12232,9 @@ app.add_middleware(security_guard.GuardMiddleware)
 # 最後に追加したものが最も外側になる。重い処理に入る前に、処理中のHTTP数を制限する。
 app.add_middleware(load.WorkLimitMiddleware)
 app.add_middleware(HttpConcurrencyLimit, limit=100, max_wait=0.25, max_queue=50)
-app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
+# Keep `app` as FastAPI so routes and startup handlers can be registered below.
+# Middleware is assembled lazily when the ASGI app first handles a request.
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="127.0.0.1")
 
 
 # --- Wiki ---
