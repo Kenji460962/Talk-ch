@@ -3,7 +3,7 @@ import asyncio
 import html
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
@@ -43,8 +43,16 @@ async def ensure_tables():
     await _q("CREATE TABLE IF NOT EXISTS wiki_pages (id INTEGER PRIMARY KEY AUTOINCREMENT, "
              "title TEXT NOT NULL UNIQUE, deleted INTEGER NOT NULL DEFAULT 0)")
     await _q("CREATE TABLE IF NOT EXISTS wiki_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-             "page_id INTEGER NOT NULL, body TEXT NOT NULL, summary TEXT, username TEXT, created_at TEXT NOT NULL)")
+             "page_id INTEGER NOT NULL, body TEXT NOT NULL, summary TEXT, username TEXT, created_at TEXT NOT NULL, "
+             "editor_public_id TEXT, added_chars INTEGER NOT NULL DEFAULT 0)")
+    # Existing revisions have no reliable user ID; leave them unattributed instead of guessing by username.
+    revision_columns = {row['name'] for row in await _q("PRAGMA table_info(wiki_revisions)")}
+    if 'editor_public_id' not in revision_columns:
+        await _q("ALTER TABLE wiki_revisions ADD COLUMN editor_public_id TEXT")
+    if 'added_chars' not in revision_columns:
+        await _q("ALTER TABLE wiki_revisions ADD COLUMN added_chars INTEGER NOT NULL DEFAULT 0")
     await _q("CREATE INDEX IF NOT EXISTS idx_wiki_rev ON wiki_revisions(page_id, id)")
+    await _q("CREATE INDEX IF NOT EXISTS idx_wiki_revisions_editor ON wiki_revisions(editor_public_id)")
     await _q("CREATE TABLE IF NOT EXISTS wiki_redirects (old_title TEXT PRIMARY KEY, page_id INTEGER NOT NULL)")
     await _q("CREATE TABLE IF NOT EXISTS wiki_editors (public_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
              "reason TEXT, decided_by TEXT, updated_at TEXT NOT NULL)")
@@ -76,8 +84,25 @@ async def _me(request):
 
 def _inline(text, titles):
     def link(m):
+        raw_target = m[3] or m[1]
+        target = html.unescape(raw_target).strip()
+        try:
+            parsed = urlsplit(target)
+            is_external = (
+                parsed.scheme.lower() in ('http', 'https')
+                and bool(parsed.hostname)
+                and not parsed.username
+                and not parsed.password
+                and not any(ord(char) < 0x20 or char == '\\' for char in target)
+            )
+        except ValueError:
+            is_external = False
+        if is_external:
+            label = m[3] or m[2] or m[1]
+            href = html.escape(target, quote=True)
+            return f'<a href="{href}" target="_blank" rel="noopener noreferrer nofollow">{label}</a>'
         if m[3]:
-            return f'<a href="{m[3]}" target="_blank" rel="noopener noreferrer nofollow">{m[3]}</a>'
+            return m[3]
         name = html.unescape(m[1]).strip()
         new = '' if name in titles else ' class="new"'
         return f'<a href="/wiki/p/{quote(name, safe="")}"{new}>{m[2] or m[1]}</a>'
@@ -135,6 +160,31 @@ async def _latest(title):
                     "JOIN wiki_revisions r ON r.page_id = p.id WHERE p.title = ? AND p.deleted = 0 "
                     "ORDER BY r.id DESC LIMIT 1", [title])
     return rows[0] if rows else None
+
+
+async def profile_badges(public_id, role=None):
+    """Public Wiki badges and attributed contribution totals for a profile."""
+    editor_rows, stats_rows = await asyncio.gather(
+        _q("SELECT status FROM wiki_editors WHERE public_id = ?", [public_id]),
+        _q("SELECT COUNT(*) AS edit_count, COALESCE(SUM(added_chars), 0) AS added_chars "
+           "FROM wiki_revisions WHERE editor_public_id = ?", [public_id]),
+    )
+    stats = stats_rows[0] if stats_rows else {'edit_count': 0, 'added_chars': 0}
+    edit_count = int(stats.get('edit_count') or 0)
+    added_chars = int(stats.get('added_chars') or 0)
+    editor = role in STAFF_ROLES or any(row.get('status') == 'approved' for row in (editor_rows or []))
+    badges = []
+    if editor:
+        badges.append({'key': 'wiki-editor', 'label': 'Wiki編集者', 'title': 'Wiki編集者として活動できます'})
+    for threshold in (10, 50, 100):
+        if edit_count >= threshold:
+            badges.append({'key': f'wiki-edits-{threshold}', 'label': f'Wiki編集 {threshold}回',
+                           'title': f'保存したWiki編集が{threshold}回以上'})
+    for threshold in (500, 2000, 10000):
+        if added_chars >= threshold:
+            badges.append({'key': f'wiki-added-{threshold}', 'label': f'Wiki加筆 {threshold:,}字',
+                           'title': f'Wiki本文の純増が{threshold:,}字以上'})
+    return {'badges': badges, 'edit_count': edit_count, 'added_chars': added_chars}
 
 
 def _page(request, view, me, **ctx):
@@ -243,11 +293,14 @@ async def edit_save(request: Request):
                 error = '同じ記事が先に更新されています。最新の内容を別タブで確認して取り込んでから、もう一度保存してください。'
                 base = page['rev'] if page else 0
             else:
+                added_chars = max(0, len(text) - (len(split_cats(page['body'])[0]) if page else 0))
                 if not found:
                     await _q("INSERT INTO wiki_pages (title) VALUES (?)", [title])
                     found = await _q("SELECT id FROM wiki_pages WHERE title = ?", [title])
-                await _q("INSERT INTO wiki_revisions (page_id, body, summary, username, created_at) "
-                         "VALUES (?, ?, ?, ?, ?)", [found[0]['id'], text + ''.join(f'\n[[カテゴリ:{c}]]' for c in names), summary, me['name'], _now()])
+                await _q("INSERT INTO wiki_revisions (page_id, body, summary, username, created_at, "
+                         "editor_public_id, added_chars) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         [found[0]['id'], text + ''.join(f'\n[[カテゴリ:{c}]]' for c in names), summary, me['name'], _now(),
+                          me['pid'], added_chars])
                 await _q("UPDATE wiki_pages SET deleted = 0 WHERE id = ?", [found[0]['id']])
                 return _go('/wiki/p/' + quote(title, safe=''))
     return _page(request, 'edit', me, title=title, text=text, cats='、'.join(names), summary=summary, base=base,
