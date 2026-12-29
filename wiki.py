@@ -1,12 +1,13 @@
 """talk-ch Wiki。閲覧は誰でも、編集は運営と承認された会員のみ。"""
 import asyncio
+import base64
 import html
 import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from markupsafe import Markup
 
 router = APIRouter()
@@ -19,6 +20,13 @@ BAD_TITLE = re.compile(r'[\[\]#?/\\<>|{}\x00-\x1f]')
 TOKEN = re.compile(r'\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]|(https?://[^\s<>"\'\[\]|]+)')
 
 CAT = re.compile(r'\[\[(?:カテゴリ|Category)[:：]([^\[\]|\n]+)\]\]\n?')
+
+# 画像: [[画像:番号|大きさ|位置|説明]]
+IMG = re.compile(r'\[\[(?:画像|Image)[:：]\s*([0-9]{1,12})\s*(?:\|([^\[\]\n]*))?\]\]')
+IMG_MAX_BYTES = 2 * 1024 * 1024   # 1枚の上限
+IMG_PER_DAY = 30                  # 1人が1日に追加できる枚数
+IMG_SIZES = {'小': '200px', '中': '320px', '大': '480px', '最大': '100%'}
+IMG_POSITIONS = {'左': 'left', '右': 'right', '中央': 'center'}
 
 
 def split_cats(body):
@@ -56,6 +64,9 @@ async def ensure_tables():
     await _q("CREATE TABLE IF NOT EXISTS wiki_redirects (old_title TEXT PRIMARY KEY, page_id INTEGER NOT NULL)")
     await _q("CREATE TABLE IF NOT EXISTS wiki_editors (public_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
              "reason TEXT, decided_by TEXT, updated_at TEXT NOT NULL)")
+    # 画像はDBに保存する(サーバーの再デプロイでファイルが消えないように)
+    await _q("CREATE TABLE IF NOT EXISTS wiki_images (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+             "mime TEXT NOT NULL, data TEXT NOT NULL, username TEXT, uploader_public_id TEXT, created_at TEXT NOT NULL)")
 
 
 def _now():
@@ -82,8 +93,39 @@ async def _me(request):
     return me
 
 
+def _image(number, options):
+    """optionsはエスケープ済みの「大きさ|位置|枠なし|説明」。順番は自由。"""
+    width, pos, classes, caption = IMG_SIZES['中'], '', [], []
+    for raw in html.unescape(options or '').split('|'):
+        word = raw.strip()
+        size = re.fullmatch(r'([0-9]{1,4})\s*(px|%)?', word)
+        if word in IMG_SIZES:
+            width = IMG_SIZES[word]
+        elif size:
+            unit = size[2] or 'px'
+            low, high = (5, 100) if unit == '%' else (20, 1000)
+            width = f'{min(max(int(size[1]), low), high)}{unit}'
+        elif word in IMG_POSITIONS:
+            pos = IMG_POSITIONS[word]
+        elif word == '枠なし':
+            classes.append('plain')
+        elif word == '回り込みなし':
+            classes.append('nowrap')
+        elif word:
+            caption.append(word)
+    text = html.escape('|'.join(caption), quote=True)
+    cls = ' '.join(['wimg', pos or 'left-block', *classes])
+    cap = f'<span class="cap">{text}</span>' if text else ''
+    return (f'<span class="{cls}" style="width:{width}">'
+            f'<a href="/wiki/img/{number}" target="_blank">'
+            f'<img src="/wiki/img/{number}" alt="{text}" loading="lazy"></a>{cap}</span>')
+
+
 def _inline(text, titles):
     def link(m):
+        image = IMG.fullmatch(m[0])
+        if image:
+            return _image(image[1], image[2])
         raw_target = m[3] or m[1]
         target = html.unescape(raw_target).strip()
         try:
@@ -124,11 +166,15 @@ def render(body, titles):
 
     for line in CAT.sub('', body).split('\n'):
         h = re.match(r'^(={2,3})\s*(.+?)\s*\1\s*$', line)
+        if IMG.fullmatch(line.strip()):   # 画像だけの行は、段落に入れず単独で置く
+            flush()
+            out.append(_inline(line.strip(), titles))
+            continue
         if h or not line.strip():
             flush()
             if h:
                 level, anchor = len(h[1]), f's{len(toc) + 1}'
-                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', h[2])))
+                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', IMG.sub('', h[2]))))
                 out.append(f'<h{level} id="{anchor}">{_inline(h[2], titles)}</h{level}>')
             continue
         kind = 'ul' if line.startswith('*') else 'ol' if line.startswith('#') else 'p'
@@ -293,7 +339,8 @@ async def edit_save(request: Request):
                 error = '同じ記事が先に更新されています。最新の内容を別タブで確認して取り込んでから、もう一度保存してください。'
                 base = page['rev'] if page else 0
             else:
-                added_chars = max(0, len(text) - (len(split_cats(page['body'])[0]) if page else 0))
+                old_text = split_cats(page['body'])[0] if page else ''
+                added_chars = max(0, len(IMG.sub('', text)) - len(IMG.sub('', old_text)))
                 if not found:
                     await _q("INSERT INTO wiki_pages (title) VALUES (?)", [title])
                     found = await _q("SELECT id FROM wiki_pages WHERE title = ?", [title])
@@ -380,3 +427,73 @@ async def rename(request: Request):
         await _q("INSERT INTO wiki_revisions (page_id, body, summary, username, created_at) VALUES (?, ?, ?, ?, ?)",
                  [page['pid'], page['body'], f'記事名を「{old}」から「{new}」に変更', me['name'], _now()])
     return _go(_url(new))
+
+
+def _image_type(data):
+    """ファイル名ではなく中身で判定する。SVGは受け付けない。"""
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if data.startswith((b'GIF87a', b'GIF89a')):
+        return 'image/gif'
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'image/webp'
+    return None
+
+
+@router.post('/wiki/image/upload')
+async def image_upload(request: Request):
+    me = await _me(request)
+
+    def fail(message, status=400):
+        return JSONResponse({'error': message}, status_code=status)
+
+    if not me['can_edit']:
+        return fail('画像を追加する権限がありません。', 403)
+    upload = (await request.form()).get('file')
+    if not hasattr(upload, 'read'):
+        return fail('画像を選んでください。')
+    data = await upload.read(IMG_MAX_BYTES + 1)
+    if len(data) > IMG_MAX_BYTES:
+        return fail('画像は2MBまでです。')
+    mime = _image_type(data)
+    if not mime:
+        return fail('使えるのは JPEG・PNG・GIF・WebP です。')
+    async with _lock:
+        used = await _q("SELECT COUNT(*) AS n FROM wiki_images WHERE uploader_public_id = ? AND created_at >= ?",
+                        [me['pid'], _now()[:10]])
+        if used and used[0]['n'] >= IMG_PER_DAY:
+            return fail(f'画像の追加は1日{IMG_PER_DAY}枚までです。', 429)
+        await _q("INSERT INTO wiki_images (mime, data, username, uploader_public_id, created_at) "
+                 "VALUES (?, ?, ?, ?, ?)",
+                 [mime, base64.b64encode(data).decode('ascii'), me['name'], me['pid'], _now()])
+        row = await _q("SELECT MAX(id) AS id FROM wiki_images WHERE uploader_public_id = ?", [me['pid']])
+    return JSONResponse({'id': row[0]['id']})
+
+
+@router.get('/wiki/img/{image_id}')
+async def image_file(image_id: int):
+    rows = await _q("SELECT mime, data FROM wiki_images WHERE id = ?", [image_id])
+    if not rows:
+        return Response(status_code=404)
+    return Response(base64.b64decode(rows[0]['data']), media_type=rows[0]['mime'],
+                    headers={'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff'})
+
+
+@router.get('/wiki/images')
+async def image_list(request: Request):
+    me = await _me(request)
+    if not me['can_edit']:
+        return _go('/wiki/apply')
+    rows = await _q("SELECT id, username, created_at FROM wiki_images ORDER BY id DESC LIMIT 100")
+    return _page(request, 'images', me, rows=rows)
+
+
+@router.post('/wiki/image/delete')
+async def image_delete(request: Request):
+    if (await _me(request))['staff']:
+        image_id = str((await request.form()).get('id', ''))
+        if image_id.isdecimal():
+            await _q("DELETE FROM wiki_images WHERE id = ?", [int(image_id)])
+    return _go('/wiki/images')
