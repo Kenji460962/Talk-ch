@@ -52,6 +52,28 @@ textarea[name=body]{min-height:55vh}
 button{cursor:pointer;white-space:nowrap}
 button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
 :focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+
+.prose{display:flow-root}
+.prose h2,.prose h3{clear:both}
+.wimg{display:block;max-width:100%;margin:8px 0 16px;line-height:1.5}
+.wimg img{display:block;width:100%;height:auto;border:1px solid var(--line);padding:4px}
+.wimg.plain img{border:0;padding:0}
+.wimg .cap{display:block;font-size:13px;color:var(--muted);text-align:center;padding-top:4px}
+.wimg.left{float:left;margin-right:20px}
+.wimg.right{float:right;margin-left:20px}
+.wimg.center{margin-left:auto;margin-right:auto}
+.wimg.right.nowrap{float:none;margin-left:auto;margin-right:0}
+.wimg.left.nowrap{float:none;margin-right:0}
+.imgbox{border:1px solid var(--line);padding:4px 14px;margin:0 0 12px;font-size:14px}
+.imgbox summary{cursor:pointer;font-weight:700}
+.imgbox label{display:block;margin:8px 0}
+.imgbox select{font:inherit;font-size:16px;color:inherit;background:var(--card);border:1px solid var(--line);padding:6px}
+.imgbox input[type=number]{width:7em}
+.imgbox input[type=range]{padding:0}
+.imgbox input[type=checkbox]{width:auto}
+.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:16px}
+.thumbs img{width:100%;height:130px;object-fit:contain;border:1px solid var(--line)}
+@media(max-width:600px){.wimg.left,.wimg.right{float:none;margin-left:auto;margin-right:auto}}
 @media(max-width:760px){main{padding:14px 16px 40px}.art,.cols{display:block}.toc{position:static;max-height:none;margin-bottom:20px}}
 </style>
 </head>
@@ -143,13 +165,164 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
   <form method="post" action="/wiki/edit" enctype="multipart/form-data">
     <input type="hidden" name="base" value="{{ base }}">
     <p><input name="title" value="{{ title }}" placeholder="記事名" aria-label="記事名" maxlength="60" required {{ 'readonly' if base }}></p>
+    <details class="imgbox" open><summary>画像を挿入</summary>
+      <label>1. 画像を選ぶ <input type="file" id="imgFile" accept="image/jpeg,image/png,image/gif,image/webp"></label>
+      <label>画像番号(追加済みの画像を使う場合は番号を入力。<a href="/wiki/images" target="_blank">画像一覧</a>) <input type="number" id="imgId" min="1"></label>
+      <label>2. 幅 <input type="number" id="imgWidth" value="320" min="5" max="1000">
+        <select id="imgUnit" aria-label="幅の単位"><option value="px">px</option><option value="%">%</option></select>
+        <input type="range" id="imgRange" value="320" min="20" max="1000" aria-label="幅を調整"></label>
+      <label>位置 <select id="imgPos">
+        <option value="">左寄せ(回り込みなし)</option><option value="中央">中央</option>
+        <option value="左">左(文章が右に回り込む)</option><option value="右">右(文章が左に回り込む)</option>
+        <option value="右|回り込みなし">右寄せ(回り込みなし)</option></select></label>
+      <label><input type="checkbox" id="imgFrame" checked> 枠をつける</label>
+      <label>説明(任意) <input id="imgCap" maxlength="100"></label>
+      <p>3. 本文の入れたい場所にカーソルを置いて <button type="button" id="imgInsert">ここに挿入</button></p>
+      <p><small id="imgMsg" role="status">挿入済みの画像の文字にカーソルを置くと、その設定を読み込んで変更できます。</small></p>
+    </details>
     <textarea name="body" aria-label="本文" maxlength="30000" required>{{ text }}</textarea>
-    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き</small></p>
+    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き<br>画像: [[画像:番号|幅|位置|枠なし|説明]](例 [[画像:3|40%|右|校舎の写真]])。幅は 小・中・大・最大・300px・40%、位置は 左・右・中央</small></p>
     <p><input name="cats" value="{{ cats or '' }}" placeholder="カテゴリ（任意。複数は「、」で区切る）" aria-label="カテゴリ"></p>
     <p><input name="summary" value="{{ summary }}" placeholder="編集内容の要約(任意)" aria-label="編集内容の要約" maxlength="100"></p>
     <button name="action" value="preview">プレビュー</button>
     <button class="main" name="action" value="save">保存する</button>
   </form>
+  {% raw %}
+  <script>
+  (() => {
+    const $ = id => document.getElementById(id);
+    const body = document.querySelector('textarea[name=body]');
+    const file = $('imgFile'), idIn = $('imgId'), width = $('imgWidth'), unit = $('imgUnit'),
+          range = $('imgRange'), pos = $('imgPos'), frame = $('imgFrame'), cap = $('imgCap'),
+          insert = $('imgInsert'), msg = $('imgMsg');
+    const TAG = /\[\[(?:画像|Image)[:：]\s*(\d+)\s*(?:\|([^\[\]\n]*))?\]\]/g;
+    const SIZES = {'小': '200px', '中': '320px', '大': '480px', '最大': '100%'};
+    let current = null;   // カーソルがある画像の文字の範囲
+
+    function setRange() {
+      range.min = unit.value === '%' ? 5 : 20;
+      range.max = unit.value === '%' ? 100 : 1000;
+      range.value = width.value;
+    }
+    range.oninput = () => width.value = range.value;
+    width.oninput = () => range.value = width.value;
+    unit.onchange = () => { width.value = unit.value === '%' ? 50 : 320; setRange(); };
+    document.querySelector('.imgbox').addEventListener('keydown', e => {
+      if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault();
+    });
+
+    // 大きい写真は縮小してから送る(撮影場所などの情報も消える)
+    async function shrink(f) {
+      if (f.type === 'image/gif') return f;
+      const url = URL.createObjectURL(f), img = new Image();
+      img.src = url;
+      await img.decode();
+      const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      const toBlob = type => new Promise(done => c.toBlob(done, type, 0.85));
+      let blob = await toBlob(f.type === 'image/jpeg' ? 'image/jpeg' : 'image/png');
+      if (blob.size > 2 * 1024 * 1024) {
+        g.globalCompositeOperation = 'destination-over';
+        g.fillStyle = '#fff';
+        g.fillRect(0, 0, c.width, c.height);
+        blob = await toBlob('image/jpeg');
+      }
+      return blob;
+    }
+
+    file.onchange = async () => {
+      if (!file.files[0]) return;
+      msg.textContent = 'アップロード中です…';
+      insert.disabled = true;
+      idIn.value = '';
+      try {
+        const data = new FormData();
+        data.append('file', await shrink(file.files[0]), 'image');
+        const res = await fetch('/wiki/image/upload', {method: 'POST', body: data});
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error);
+        idIn.value = json.id;
+        current = null;
+        insert.textContent = 'ここに挿入';
+        msg.textContent = `画像 ${json.id} を追加しました。大きさと位置を決めて挿入してください。`;
+      } catch (e) {
+        msg.textContent = 'アップロードできませんでした。' + (e.message || '');
+      }
+      insert.disabled = false;
+      file.value = '';
+    };
+
+    function load() {
+      const at = body.selectionStart;
+      current = null;
+      for (const m of body.value.matchAll(TAG)) {
+        if (at < m.index || at > m.index + m[0].length) continue;
+        current = [m.index, m.index + m[0].length];
+        let w = '320px', p = '', nowrap = false, framed = true;
+        const text = [];
+        for (const word of (m[2] || '').split('|').map(x => x.trim())) {
+          if (Object.hasOwn(SIZES, word)) w = SIZES[word];
+          else if (/^\d{1,4}\s*(px|%)?$/.test(word)) w = word;
+          else if (['左', '右', '中央'].includes(word)) p = word;
+          else if (word === '枠なし') framed = false;
+          else if (word === '回り込みなし') nowrap = true;
+          else if (word) text.push(word);
+        }
+        idIn.value = m[1];
+        width.value = parseInt(w, 10);
+        unit.value = w.includes('%') ? '%' : 'px';
+        setRange();
+        pos.value = p === '右' && nowrap ? '右|回り込みなし' : p;
+        frame.checked = framed;
+        cap.value = text.join('|');
+      }
+      insert.textContent = current ? 'この画像を変更' : 'ここに挿入';
+    }
+    body.addEventListener('click', load);
+    body.addEventListener('keyup', load);
+    body.addEventListener('input', load);
+
+    insert.onclick = () => {
+      if (!/^\d+$/.test(idIn.value)) { msg.textContent = '先に画像を選ぶか、画像番号を入力してください。'; return; }
+      const parts = [`画像:${idIn.value}`, (parseInt(width.value, 10) || 320) + unit.value];
+      if (pos.value) parts.push(pos.value);
+      if (!frame.checked) parts.push('枠なし');
+      const text = cap.value.replace(/[\[\]\n]/g, '').trim();
+      if (text) parts.push(text);
+      const tag = `[[${parts.join('|')}]]`;
+      if (current) {
+        body.setRangeText(tag, current[0], current[1], 'end');
+      } else {
+        const a = body.selectionStart, v = body.value;
+        const before = a > 0 && v[a - 1] !== '\n' ? '\n' : '';
+        const after = v[a] === '\n' ? '' : '\n';
+        body.setRangeText(before + tag + after, a, a, 'end');
+      }
+      body.focus();
+      load();
+      msg.textContent = '本文に反映しました。「プレビュー」で見た目を確認できます。';
+    };
+  })();
+  </script>
+  {% endraw %}
+
+{% elif view == 'images' %}
+  <h1>画像一覧</h1>
+  <p><small>記事に入れるには、編集画面の「画像番号」に番号を入力します。新しい順に100件まで表示します。</small></p>
+  <div class="thumbs">
+  {% for r in rows %}
+    <div>
+      <a href="/wiki/img/{{ r.id }}" target="_blank"><img src="/wiki/img/{{ r.id }}" alt="画像 {{ r.id }}" loading="lazy"></a>
+      <b>番号 {{ r.id }}</b><br><small>{{ r.username }} {{ r.created_at }}</small>
+      {% if me.staff %}<details><summary>削除</summary><form method="post" action="/wiki/image/delete"><input type="hidden" name="id" value="{{ r.id }}"><button>削除する</button></form></details>{% endif %}
+    </div>
+  {% else %}<p>画像はまだありません。</p>{% endfor %}
+  </div>
 
 {% elif view == 'apply' %}
   <h1>編集の申請</h1>
