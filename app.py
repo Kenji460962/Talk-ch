@@ -4561,7 +4561,7 @@ async def profile_view(request: Request, public_id: str):
             return None
         return await points_service.get_balance(viewer_id)
 
-    othello_res, chess_res, shogi_res, follow_counts, current_member, unread_dm_count, points_balance, user_threads_res = await asyncio.gather(
+    othello_res, chess_res, shogi_res, follow_counts, current_member, unread_dm_count, points_balance, user_threads_res, wiki_profile = await asyncio.gather(
         execute_query("SELECT rating, wins, losses, draws FROM game_ratings WHERE player_key = ? AND game = ?", [member_key, 'othello']),
         execute_query("SELECT rating, wins, losses, draws FROM game_ratings WHERE player_key = ? AND game = ?", [member_key, 'chess']),
         execute_query("SELECT rating, wins, losses, draws FROM game_ratings WHERE player_key = ? AND game = ?", [member_key, 'shogi']),
@@ -4574,6 +4574,7 @@ async def profile_view(request: Request, public_id: str):
             "SELECT id, title, category, created_at FROM threads WHERE user_id = ? ORDER BY id DESC LIMIT 50",
             [public_id]
         ),
+        wiki.profile_badges(public_id, profile_user.get('role')),
     )
     user_threads = []
     for t in (user_threads_res or []):
@@ -4615,6 +4616,7 @@ async def profile_view(request: Request, public_id: str):
     return templates.TemplateResponse(request, 'profile.html', {
         'profile_user': profile_user,
         'role_badge': ROLE_BADGES.get(profile_user.get('role') or ''),
+        'wiki_badges': wiki_profile['badges'],
         'games': games,
         'board_stats': board_stats,
         'user_threads': user_threads,
