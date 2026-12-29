@@ -689,7 +689,7 @@
 
                     const res =
                         await fetch(
-                            '/game/create',
+                            '/othello/create',
                             {
                                 method: 'POST',
                                 body: formData
@@ -775,7 +775,7 @@
 
                     const res =
                         await fetch(
-                            `/game/${encodeURIComponent(code)}/join`,
+                            `/othello/${encodeURIComponent(code)}/join`,
                             {
                                 method: 'POST',
 
@@ -796,7 +796,7 @@
                     if (data.success) {
 
                         window.location.href =
-                            `/game/${encodeURIComponent(code)}`;
+                            `/othello/${encodeURIComponent(code)}`;
 
                     } else {
 
@@ -1303,7 +1303,7 @@
 
                 const res =
                     await fetch(
-                        `/game/${encodeURIComponent(roomCode)}/move`,
+                        `/othello/${encodeURIComponent(roomCode)}/move`,
                         {
                             method: 'POST',
 
@@ -1640,7 +1640,7 @@
                 const res =
                     await fetch(
                         GameTurn.stateUrl(
-                            `/api/game/${encodeURIComponent(
+                            `/api/othello/${encodeURIComponent(
                                 roomCode
                             )}/state`
                         ),
@@ -1993,7 +1993,7 @@
                 if (!confirm('本当に降参しますか？\n\n降参すると負けになります。\n・レーティングが下がります\n・勝利/敗北のポイントは付かず、ペナルティとしてポイントが引かれます（ログイン中のみ）')) return;
                 busy = true; btn.disabled = true;
                 try {
-                    var res = await fetch('/game/' + encodeURIComponent(roomCode) + '/resign', { method: 'POST' });
+                    var res = await fetch('/othello/' + encodeURIComponent(roomCode) + '/resign', { method: 'POST' });
                     var data = await res.json();
                     if (!data.success) alert(data.error || '降参できませんでした。');
                     await fetchState();
