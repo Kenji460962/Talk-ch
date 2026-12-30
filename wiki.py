@@ -17,7 +17,9 @@ _lock = asyncio.Lock()   # workerは1つなので、これで同時保存を防�
 STAFF_ROLES = ('admin', 'sub_admin', 'pr', 'proposal', 'log', 'patrol', 'dev')
 APPROVER_ROLES = STAFF_ROLES   # 申請を承認できる役職。管理者だけにするなら ('admin',)
 BAD_TITLE = re.compile(r'[\[\]#?/\\<>|{}\x00-\x1f]')
-TOKEN = re.compile(r'\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]|(https?://[^\s<>"\'\[\]|]+)')
+# プロフィールへのリンク: ["profile"|アカウント名](iPadの “ ” でも使える)
+PROFILE = re.compile(r'\[["“”]profile["“”]\|([^\[\]|\n]+)\]')
+TOKEN = re.compile(r'\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]|(https?://[^\s<>"\'\[\]|]+)|' + PROFILE.pattern)
 
 CAT = re.compile(r'\[\[(?:カテゴリ|Category)[:：]([^\[\]|\n]+)\]\]\n?')
 
@@ -131,11 +133,17 @@ def _strike(m):
     return m[1] or f'<s>{m[2]}</s>'
 
 
-def _inline(text, titles):
+def _inline(text, titles, users):
     def link(m):
         image = IMG.fullmatch(m[0])
         if image:
             return _image(image[1], image[2])
+        if m[4] is not None:   # ["profile"|アカウント名]
+            name = html.unescape(m[4]).strip()
+            label = html.escape(name, quote=False)
+            if name not in users:   # 存在しないアカウントはリンクにしない
+                return label
+            return f'<a href="/profile/{quote(users[name], safe="")}">{label}</a>'
         raw_target = m[3] or m[1]
         target = html.unescape(raw_target).strip()
         try:
@@ -164,7 +172,8 @@ def _inline(text, titles):
     return STRIKE.sub(_strike, text)
 
 
-def render(body, titles):
+def render(body, titles, users=None):
+    users = users or {}
     out, toc, buf, tag = [], [], [], None
 
     def flush():
@@ -179,20 +188,20 @@ def render(body, titles):
         h = re.match(r'^(={2,3})\s*(.+?)\s*\1\s*$', line)
         if IMG.fullmatch(line.strip()):   # 画像だけの行は、段落に入れず単独で置く
             flush()
-            out.append(_inline(line.strip(), titles))
+            out.append(_inline(line.strip(), titles, users))
             continue
         if h or not line.strip():
             flush()
             if h:
                 level, anchor = len(h[1]), f's{len(toc) + 1}'
-                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', STRIKE.sub(lambda m: m[1] or m[2], IMG.sub('', h[2])))))
-                out.append(f'<h{level} id="{anchor}">{_inline(h[2], titles)}</h{level}>')
+                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', STRIKE.sub(lambda m: m[1] or m[2], PROFILE.sub(r'\1', IMG.sub('', h[2]))))))
+                out.append(f'<h{level} id="{anchor}">{_inline(h[2], titles, users)}</h{level}>')
             continue
         kind = 'ul' if line.startswith('*') else 'ol' if line.startswith('#') else 'p'
         if kind != tag:
             flush()
             tag = kind
-        buf.append(_inline(line if kind == 'p' else line[1:].strip(), titles))
+        buf.append(_inline(line if kind == 'p' else line[1:].strip(), titles, users))
     flush()
     return Markup(''.join(out)), toc
 
@@ -200,6 +209,17 @@ def render(body, titles):
 async def _titles():
     return {r['title'] for r in await _q("SELECT title FROM wiki_pages WHERE deleted = 0 UNION SELECT d.old_title FROM wiki_redirects d "
                                       "JOIN wiki_pages p ON p.id = d.page_id WHERE p.deleted = 0")}
+
+
+async def _profile_ids(body):
+    """本文の ["profile"|名前] に出てくるアカウントの {名前: public_id}。"""
+    names = list(dict.fromkeys(n.strip() for n in PROFILE.findall(body)))
+    users = {}
+    for i in range(0, len(names), 90):   # DBのパラメータ数の上限に合わせて分割
+        part = names[i:i + 90]
+        rows = await _q(f"SELECT username, public_id FROM users WHERE username IN ({','.join('?' * len(part))})", part)
+        users.update({r['username']: r['public_id'] for r in rows if r['public_id']})
+    return users
 
 
 async def _categories():
@@ -286,7 +306,7 @@ async def article(request: Request, title: str, rev: int = 0, err: int = 0):
                        "WHERE id = ? AND page_id = ?", [rev, page['pid']])
         if old:
             page = {**page, **old[0], 'old': True}
-    body, toc = render(page['body'], await _titles())
+    body, toc = render(page['body'], await _titles(), await _profile_ids(page['body']))
     like = (await _likes(page['pid'], me['pid']))
     return _page(request, 'article', me, like=like, title=title, page=page, body=body, toc=toc,
                  cats=split_cats(page['body'])[1], err=err)
@@ -338,7 +358,7 @@ async def edit_save(request: Request):
     elif len(names) > 10 or not all(_valid(c, 30) for c in names):
         error = 'カテゴリは10個まで、各30文字以内で、[ ] # ? / \\ < > | { } は使えません。'
     elif f.get('action') == 'preview':
-        preview = render(text, await _titles())[0]
+        preview = render(text, await _titles(), await _profile_ids(text))[0]
     else:
         async with _lock:
             found = await _q("SELECT id, deleted FROM wiki_pages WHERE title = ?", [title])
