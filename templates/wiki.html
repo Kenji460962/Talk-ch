@@ -225,7 +225,7 @@ button.main{background:var(--rule);border-color:var(--rule);color:var(--card)}
       <p><small id="imgMsg" role="status">挿入済みの画像の文字にカーソルを置くと、その設定を読み込んで変更できます。</small></p>
     </details>
     <textarea name="body" aria-label="本文" maxlength="30000" required>{{ text }}</textarea>
-    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、行頭の * は箇条書き、# は番号付き、-文字- は取り消し線<br>画像: [[画像:番号|幅|位置|枠なし|説明]](例 [[画像:3|40%|右|校舎の写真]])。幅は 小・中・大・最大・300px・40%、位置は 左・右・中央</small></p>
+    <p><small>== 見出し ==、=== 小見出し ===、'''太字'''、''斜体''、[[記事名]]、[[記事名|表示する文字]]、["profile"|アカウント名](プロフィールへのリンク)、行頭の * は箇条書き、# は番号付き、-文字- は取り消し線<br>画像: [[画像:番号|幅|位置|枠なし|説明]](例 [[画像:3|40%|右|校舎の写真]])。幅は 小・中・大・最大・300px・40%、位置は 左・右・中央</small></p>
     <p><input name="cats" value="{{ cats or '' }}" placeholder="カテゴリ（任意。複数は「、」で区切る）" aria-label="カテゴリ"></p>
     <p><input name="summary" value="{{ summary }}" placeholder="編集内容の要約(任意)" aria-label="編集内容の要約" maxlength="100"></p>
     <button name="action" value="preview">プレビュー</button>
