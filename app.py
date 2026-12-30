@@ -6581,7 +6581,7 @@ async def _purge_hidden_in_thread(thread_id: int):
         print(f"スレ内の非表示レス削除エラー(thread={thread_id}): {e}")
 
 
-async def _hide_reply(reply_id: int, by: str, allow_staff: bool = False):
+async def _hide_reply(reply_id: int, by: str):
     """レスを「非表示」にする(完全削除ではない)。原文・名前・画像URLを hidden_replies に退避し、
     画面上は差し替え表示にする。画像ファイル(R2)は消さない。管理者はあとから復元か完全削除を選べる。
     ポイント(レスボーナス)の取り消しもここでは行わない(完全削除したときに _abone_reply が行う)。
@@ -6591,8 +6591,6 @@ async def _hide_reply(reply_id: int, by: str, allow_staff: bool = False):
     if not rows:
         return False, "対象のレスが見つかりません。", 404
     r = rows[0]
-    if not allow_staff and (r.get('role') or r.get('user_id') == 'STAFF'):
-        return False, "スタッフの書き込みは非表示にできません。", 403
     already = await execute_query("SELECT 1 FROM hidden_replies WHERE reply_id = ?", [reply_id])
     if already:
         return True, "既に非表示です。", 200
@@ -10872,7 +10870,7 @@ DEV_BULK_HIDE_DAILY_LIMIT = 150  # 治安維持部が24時間に非表示にで�
 @app.post('/api/admin/replies/bulk')
 async def api_admin_bulk_replies(request: Request):
     """body: {thread_id, action: 'hide'|'delete', reply_ids: [...]}
-    非表示は治安維持部も可、削除は管理者のみ。スタッフの書き込みを扱えるのも管理者のみ。"""
+    非表示は治安維持部も可(運営の書き込みを含む)、削除は管理者のみ。"""
     if not can_access_dashboard(request):
         return json_resp({"success": False, "error": "権限がありません。"}, 403)
     body = await get_json_silent(request) or {}
@@ -10897,8 +10895,7 @@ async def api_admin_bulk_replies(request: Request):
             f"SELECT id, user_id, is_admin, role FROM replies WHERE thread_id = ? AND id IN ({ph})",
             [thread_id] + ids) or []
         is_manager = can_moderate_from_dashboard(request)
-        targets = [r['id'] for r in rows
-                   if is_manager or not (r.get('role') or r.get('is_admin') or r.get('user_id') == 'STAFF')]
+        targets = [r['id'] for r in rows]
         skipped = [i for i in ids if i not in targets]
 
         if action == 'hide' and not can_moderate_from_dashboard(request):
@@ -10913,7 +10910,7 @@ async def api_admin_bulk_replies(request: Request):
 
         for rid in targets:
             if action == 'hide':
-                ok = (await _hide_reply(rid, actor, allow_staff=is_manager))[0]
+                ok = (await _hide_reply(rid, actor))[0]
             else:
                 ok = await _abone_reply(rid, ADMIN_DELETED_TEXT, thread_id)
             (done if ok else skipped).append(rid)
