@@ -12242,6 +12242,14 @@ wiki.init(execute_query, templates, get_member_public_id)
 app.include_router(wiki.router)
 app.on_event('startup')(wiki.ensure_tables)
 
+# Temporary field-shape diagnostics are disabled unless a random operator-provided
+# path token is configured. The ASGI dispatcher sits outside every app middleware,
+# so diagnostic requests cannot reach DB-backed guards or application routes.
+_OFFERWALL_DIAGNOSTIC_TOKEN = os.environ.get("OFFERWALL_GG_DIAGNOSTIC_PATH_TOKEN", "")
+if _OFFERWALL_DIAGNOSTIC_TOKEN:
+    from offerwall_postback_diagnostic import create_diagnostic_app
+    app = create_diagnostic_app(_OFFERWALL_DIAGNOSTIC_TOKEN)(app)
+
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
