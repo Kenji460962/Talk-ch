@@ -19,7 +19,12 @@ APPROVER_ROLES = STAFF_ROLES   # 申請を承認できる役職。管理者だ�
 BAD_TITLE = re.compile(r'[\[\]#?/\\<>|{}\x00-\x1f]')
 # プロフィールへのリンク: ["profile"|アカウント名](iPadの “ ” でも使える)
 PROFILE = re.compile(r'\[["“”]profile["“”]\|([^\[\]|\n]+)\]')
-TOKEN = re.compile(r'\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]|(https?://[^\s<>"\'\[\]|]+)|' + PROFILE.pattern)
+TOKEN = re.compile(r'\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]|(https?://[^\s<>"\'\[\]|]+)|' + PROFILE.pattern
+                   # [[["profile"|アカウント名]|表示する言葉]]
+                   + r'|\[\[' + PROFILE.pattern + r'(?:\|([^\[\]\n]+))?\]\]')
+
+# 見出しの目次用: 表示する言葉だけを残す
+PROFILE_LABEL = re.compile(r'\[\[' + PROFILE.pattern.replace('(', '(?:', 1) + r'\|([^\[\]\n]+)\]\]')
 
 CAT = re.compile(r'\[\[(?:カテゴリ|Category)[:：]([^\[\]|\n]+)\]\]\n?')
 
@@ -138,9 +143,9 @@ def _inline(text, titles, users):
         image = IMG.fullmatch(m[0])
         if image:
             return _image(image[1], image[2])
-        if m[4] is not None:   # ["profile"|アカウント名]
-            name = html.unescape(m[4]).strip()
-            label = html.escape(name, quote=False)
+        if m[4] is not None or m[5] is not None:   # ["profile"|アカウント名]
+            name = html.unescape(m[4] or m[5]).strip()
+            label = m[6] or html.escape(name, quote=False)
             if name not in users:   # 存在しないアカウントはリンクにしない
                 return label
             return f'<a href="/profile/{quote(users[name], safe="")}">{label}</a>'
@@ -194,7 +199,7 @@ def render(body, titles, users=None):
             flush()
             if h:
                 level, anchor = len(h[1]), f's{len(toc) + 1}'
-                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', STRIKE.sub(lambda m: m[1] or m[2], PROFILE.sub(r'\1', IMG.sub('', h[2]))))))
+                toc.append((level, anchor, re.sub(r"\[\[(?:[^\]|]*\|)?|\]\]|'{2,}", '', STRIKE.sub(lambda m: m[1] or m[2], PROFILE.sub(r'\1', PROFILE_LABEL.sub(r'\1', IMG.sub('', h[2])))))))
                 out.append(f'<h{level} id="{anchor}">{_inline(h[2], titles, users)}</h{level}>')
             continue
         kind = 'ul' if line.startswith('*') else 'ol' if line.startswith('#') else 'p'
