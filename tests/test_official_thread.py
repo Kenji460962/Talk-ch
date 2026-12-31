@@ -37,7 +37,7 @@ CREATE TABLE archived_threads_index (thread_id INTEGER PRIMARY KEY, title TEXT, 
 
 SEED = """
 INSERT INTO threads (id,title,ip_address,category,user_id,tags,created_at)
-    VALUES (1,'【公式】雑談 2026','10.0.0.1','chat','OPID','["公式"]','2026-01-01 00:00:00'),
+    VALUES (1,'【公式】雑談　2026','10.0.0.1','chat','OPID','["公式"]','2026-01-01 00:00:00'),
            (2,'固定2',NULL,'other',NULL,'[]','2026-01-01 00:00:00'),
            (7,'ふつうのスレ',NULL,'other',NULL,'[]','2026-02-01 00:00:00');
 INSERT INTO replies (id,thread_id,author,content,image_url,poster_public_id,date,post_num)
@@ -107,7 +107,7 @@ class RotationTests(unittest.TestCase):
                          before_thread)
         self.assertEqual(self.replies_without_thread(f"thread_id = {new}"), before_replies)
         self.assertEqual(self.sql("SELECT title,user_id,category FROM threads WHERE id=1"),
-                         [("【公式】雑談 2027", "OPID", "chat")])
+                         [("【公式】雑談　2027", "OPID", "chat")])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM replies WHERE thread_id=1"), [(0,)])
         self.assertEqual(others, [self.sql(q) for q in (
             "SELECT * FROM threads WHERE id IN (2,7) ORDER BY id",
@@ -132,6 +132,21 @@ class RotationTests(unittest.TestCase):
         self.sql("INSERT INTO threads (title) VALUES ('次の人のスレ')")
         self.assertEqual(self.sql("SELECT MAX(id) FROM threads"), [(502,)])
 
+    def test_half_width_space_title_is_kept_as_is(self):
+        self.sql("UPDATE threads SET title='【公式】雑談 2026' WHERE id=1")
+        ot.rotate(self.path, 2027)
+        self.assertEqual(self.sql("SELECT title FROM threads WHERE id=1"), [("【公式】雑談 2027",)])
+
+    def test_production_threads_schema(self):
+        self.sql("DROP TABLE threads")
+        self.sql("CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, "
+                 "ip_address TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, category TEXT DEFAULT 'other', "
+                 "is_pinned INTEGER DEFAULT 0, device_id TEXT, user_id TEXT, tags TEXT)")
+        self.sql("INSERT INTO threads (id,title,is_pinned) VALUES (1,'【公式】雑談\u30002026',1),(2,'x',0),(7,'y',0)")
+        new = ot.rotate(self.path, 2027)["old_thread_id"]
+        self.assertEqual(self.sql("SELECT id,title,is_pinned FROM threads WHERE id IN (1,?) ORDER BY id", [new]),
+                         [(1, "【公式】雑談\u30002027", 1), (new, "【公式】雑談\u30002026", 0)])
+
     def test_does_not_run_twice(self):
         ot.rotate(self.path, 2027)
         snapshot = self.dump()
@@ -151,13 +166,13 @@ class RotationTests(unittest.TestCase):
         self.assertTrue(first < second < third)
         self.assertEqual(self.sql("SELECT title FROM threads WHERE id IN (?,?,?,1) ORDER BY id",
                                   [first, second, third]),
-                         [("【公式】雑談 2029",), ("【公式】雑談 2026",), ("【公式】雑談 2027",), ("【公式】雑談 2028",)])
+                         [("【公式】雑談　2029",), ("【公式】雑談　2026",), ("【公式】雑談　2027",), ("【公式】雑談　2028",)])
         self.assertEqual(self.sql("SELECT content FROM replies WHERE thread_id=?", [second]), [("2027のレス",)])
 
     def test_long_outage_skips_to_current_year(self):
         ot.rotate(self.path, 2027)
         ot.rotate(self.path, 2030)
-        self.assertEqual(self.sql("SELECT title FROM threads WHERE id=1"), [("【公式】雑談 2030",)])
+        self.assertEqual(self.sql("SELECT title FROM threads WHERE id=1"), [("【公式】雑談　2030",)])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM threads WHERE title LIKE '%2028' OR title LIKE '%2029'"), [(0,)])
 
     def assert_aborts(self, year=2027):
@@ -167,7 +182,7 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.dump(), snapshot)
 
     def test_aborts_on_unexpected_thread_at_id_1(self):
-        for title in ("別のスレ", "【公式】雑談 2025", "【公式】雑談 2028", "【公式】雑談 2026 "):
+        for title in ("別のスレ", "【公式】雑談　2025", "【公式】雑談　2028", "【公式】雑談　2026 ", "【公式】雑談2026"):
             self.sql("UPDATE threads SET title=? WHERE id=1", [title])
             self.assert_aborts()
 
@@ -201,7 +216,7 @@ class RotationTests(unittest.TestCase):
     def test_without_autoincrement(self):
         self.sql("DROP TABLE threads")
         self.sql("CREATE TABLE threads (id INTEGER PRIMARY KEY, title TEXT)")
-        self.sql("INSERT INTO threads VALUES (1,'【公式】雑談 2026'),(2,'x'),(7,'y')")
+        self.sql("INSERT INTO threads VALUES (1,'【公式】雑談　2026'),(2,'x'),(7,'y')")
         self.assertEqual(ot.rotate(self.path, 2027)["old_thread_id"], 31)
 
     def test_rehearsal_leaves_source_unchanged(self):
@@ -273,7 +288,7 @@ class AppTests(unittest.TestCase):
             for _ in range(2):              # 再起動しても1回だけ
                 with self.TestClient(self.app.app):
                     pass
-        self.assertEqual(self.query("SELECT title FROM threads WHERE id=1"), [("【公式】雑談 2027",)])
+        self.assertEqual(self.query("SELECT title FROM threads WHERE id=1"), [("【公式】雑談　2027",)])
         self.assertEqual(self.query("SELECT COUNT(*) FROM threads"), [(4,)])
         self.assertEqual(self.query("SELECT year FROM official_thread_rotations"), [(2027,)])
 
@@ -281,7 +296,7 @@ class AppTests(unittest.TestCase):
         from starlette.websockets import WebSocketDisconnect
         with self.clock(datetime(2026, 12, 31, 23, 59, 57, tzinfo=ot.JST)):
             with self.TestClient(self.app.app, base_url="https://testserver") as client:
-                self.assertEqual(self.query("SELECT title FROM threads WHERE id=1"), [("【公式】雑談 2026",)])
+                self.assertEqual(self.query("SELECT title FROM threads WHERE id=1"), [("【公式】雑談　2026",)])
                 with client.websocket_connect("/ws/thread/1?tg=") as old, \
                         client.websocket_connect("/ws/thread/7?tg=") as other:
                     # 定時実行のループが 00:00 に動くのを、そのまま待つ
