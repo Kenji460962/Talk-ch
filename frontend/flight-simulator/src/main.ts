@@ -4,7 +4,8 @@ import { loadModel, TextureLoadError } from './model-loader.js';
 import { AircraftRig } from './rig.js';
 import { FlightInput } from './input.js';
 import { BOOST_THRESHOLD, clamp, createFlight, stepFlight, toggleGear, type FlightState } from './physics.js';
-import { createExhaust, createShadowTracker, createWorld, disposeScene } from './world.js';
+import { createExhaust, createShadowTracker, createWorld, disposeScene, setWorldHour, updateEnvironment } from './world.js';
+import { isHour, readHour, saveHour } from './environment-time.js';
 import { terrainHeight } from './terrain.js';
 import { isQuality, QUALITY, readQuality, saveQuality, type Quality } from './quality.js';
 
@@ -25,6 +26,14 @@ const startButton = element<HTMLButtonElement>('flight-start');
 const qualityOptions = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="flight-quality"]'));
 const settingsPanel = element('flight-settings');
 const settingsQuality = element<HTMLSelectElement>('flight-settings-quality');
+const startHour = element<HTMLSelectElement>('flight-start-hour');
+const settingsHour = element<HTMLSelectElement>('flight-settings-hour');
+let selectedHour = readHour();
+for (let hour = 0; hour < 24; hour++) {
+  const label = String(hour).padStart(2, '0') + ':00';
+  for (const select of [startHour, settingsHour]) select.add(new Option(label, String(hour)));
+}
+startHour.value = String(selectedHour);
 const settingsDescription = element('flight-settings-description');
 const discardButton = element<HTMLButtonElement>('flight-discard');
 const location = element<HTMLSelectElement>('flight-location');
@@ -83,6 +92,7 @@ function showMenu(text = ''): void {
   startButton.textContent = pendingFlight ? '飛行を再読み込み' : 'ゲーム開始';
   discardButton.hidden = !pendingFlight;
   syncQuality();
+  startHour.value = String(selectedHour);
   message.textContent = text;
 }
 
@@ -192,7 +202,7 @@ class FlightSession {
       this.renderer.setPixelRatio(this.pixelBase * this.renderScale);
       this.renderer.domElement.className = 'flight-canvas';
       stage.prepend(this.renderer.domElement);
-      this.sky = createWorld(this.scene, qualityLevel);
+      this.sky = createWorld(this.scene, qualityLevel, selectedHour);
       this.updateShadow = createShadowTracker(this.scene, qualityLevel);
       gltf.scene.traverse(object => {
         if (object instanceof THREE.Mesh) object.castShadow = true;
@@ -295,6 +305,7 @@ class FlightSession {
     this.exhaust(controls.throttle, this.state.elapsed);
     this.updateCamera(dt);
     this.sky.position.copy(this.camera.position);
+    updateEnvironment(this.sky, this.state.elapsed);
     this.updateShadow(this.state.position);
     this.renderer.render(this.scene, this.camera);
     this.hudTime += dt;
@@ -368,9 +379,15 @@ class FlightSession {
     this.exhaust(controls.throttle, this.state.elapsed);
     this.updateCamera(0);
     this.sky.position.copy(this.camera.position);
+    updateEnvironment(this.sky, this.state.elapsed);
     this.updateShadow(this.state.position);
     this.renderer.render(this.scene, this.camera);
     this.updateHud(controls.throttle);
+  }
+
+  setHour(hour: number): void {
+    setWorldHour(this.sky, hour);
+    this.renderPaused();
   }
   cameraMode(): void {
     if (this.paused) return;
@@ -493,7 +510,11 @@ function closeSettings(): void {
   element('flight-open-settings').focus({ preventScroll: true });
 }
 
-startButton.addEventListener('click', () => { void start(); });
+startButton.addEventListener('click', () => {
+  const hour = Number(startHour.value);
+  if (isHour(hour)) { selectedHour = hour; saveHour(hour); }
+  void start();
+});
 cancelButton.addEventListener('click', () => {
   stop();
   showMenu(pendingFlight ? '読み込みをキャンセルしました。飛行状態を保持しています。' : '読み込みをキャンセルしました。');
@@ -512,6 +533,7 @@ discardButton.addEventListener('click', () => {
 element('flight-open-settings').addEventListener('click', () => {
   if (!session) return;
   settingsQuality.value = selectedQuality;
+  settingsHour.value = String(selectedHour);
   settingsDescription.textContent = descriptions[selectedQuality];
   pausePanel.inert = true;
   settingsPanel.hidden = false;
@@ -525,7 +547,16 @@ settingsPanel.addEventListener('keydown', e => { if (e.key === 'Escape') closeSe
 element('flight-apply-quality').addEventListener('click', () => {
   const next = settingsQuality.value;
   if (!session || !isQuality(next)) return;
-  if (next === selectedQuality) { closeSettings(); return; }
+  const hour = Number(settingsHour.value);
+  if (!isHour(hour)) return;
+  const hourChanged = hour !== selectedHour;
+  selectedHour = hour;
+  saveHour(hour);
+  if (next === selectedQuality) {
+    if (hourChanged) session.setHour(hour);
+    closeSettings();
+    return;
+  }
   pendingFlight = session.snapshot();
   selectedQuality = next;
   syncQuality();
