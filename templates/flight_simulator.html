@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>3Dフライトシミュレーター | Talk-ch</title>
   <link rel="icon" href="{{ url_for('static', path='favicon.webp') }}">
-  <link rel="stylesheet" href="{{ url_for('static', path='flight-simulator/flight.css') }}">
-  <script type="module" src="{{ url_for('static', path='flight-simulator/flight.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', path='flight-simulator/flight.css') }}?v=shore-hour-2">
+  <script type="module" src="{{ url_for('static', path='flight-simulator/flight.js') }}?v=shore-hour-2"></script>
 </head>
 <body>
   <main id="flight-app"
@@ -31,7 +31,32 @@
             </select>
           </label>
           <label>時刻
-            <select id="flight-start-hour"></select>
+            <select id="flight-start-hour">
+              <option value="0">00:00</option>
+              <option value="1">01:00</option>
+              <option value="2">02:00</option>
+              <option value="3">03:00</option>
+              <option value="4">04:00</option>
+              <option value="5">05:00</option>
+              <option value="6">06:00</option>
+              <option value="7">07:00</option>
+              <option value="8">08:00</option>
+              <option value="9">09:00</option>
+              <option value="10">10:00</option>
+              <option value="11">11:00</option>
+              <option value="12" selected>12:00</option>
+              <option value="13">13:00</option>
+              <option value="14">14:00</option>
+              <option value="15">15:00</option>
+              <option value="16">16:00</option>
+              <option value="17">17:00</option>
+              <option value="18">18:00</option>
+              <option value="19">19:00</option>
+              <option value="20">20:00</option>
+              <option value="21">21:00</option>
+              <option value="22">22:00</option>
+              <option value="23">23:00</option>
+            </select>
           </label>
           <fieldset class="flight-quality-options">
             <legend>画質を選択</legend>
@@ -103,7 +128,32 @@
         <div class="flight-dialog">
           <h2>表示設定</h2>
           <label>時刻
-            <select id="flight-settings-hour"></select>
+            <select id="flight-settings-hour">
+              <option value="0">00:00</option>
+              <option value="1">01:00</option>
+              <option value="2">02:00</option>
+              <option value="3">03:00</option>
+              <option value="4">04:00</option>
+              <option value="5">05:00</option>
+              <option value="6">06:00</option>
+              <option value="7">07:00</option>
+              <option value="8">08:00</option>
+              <option value="9">09:00</option>
+              <option value="10">10:00</option>
+              <option value="11">11:00</option>
+              <option value="12" selected>12:00</option>
+              <option value="13">13:00</option>
+              <option value="14">14:00</option>
+              <option value="15">15:00</option>
+              <option value="16">16:00</option>
+              <option value="17">17:00</option>
+              <option value="18">18:00</option>
+              <option value="19">19:00</option>
+              <option value="20">20:00</option>
+              <option value="21">21:00</option>
+              <option value="22">22:00</option>
+              <option value="23">23:00</option>
+            </select>
           </label>
           <label>画質
             <select id="flight-settings-quality">
