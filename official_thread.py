@@ -18,7 +18,8 @@ from datetime import datetime, timedelta, timezone
 JST = timezone(timedelta(hours=9))
 OFFICIAL_ID = 1
 FIRST_YEAR = 2027                  # 最初に更新する年度
-_TITLE_RE = re.compile(r"【公式】雑談 (\d{4})")
+# 本番の題名は「雑談」と年の間が全角スペース。半角も認め、新しい題名は旧版の表記に合わせる
+_TITLE_RE = re.compile(r"【公式】雑談([ \u3000])(\d{4})")
 # thread_id 列を持っていてよいテーブル。これ以外が見つかったら、孤立を防ぐため中止する。
 _KNOWN_TABLES = {"replies", "thread_favorites", "page_views", "archived_threads_index"}
 _CHECK_INTERVAL = 300              # 秒。時計のずれ・停止からの復帰に備えた最長の待ち時間
@@ -29,8 +30,8 @@ class RotationAbort(Exception):
     """想定外の状態。何も変更していない。"""
 
 
-def title_for(year: int) -> str:
-    return f"【公式】雑談 {year}"
+def title_for(year: int, space: str = "\u3000") -> str:
+    return f"【公式】雑談{space}{year}"
 
 
 def now_jst() -> datetime:
@@ -112,11 +113,11 @@ def _rotate_in_transaction(conn, year):
     if row is None:
         raise RotationAbort(f"ID {OFFICIAL_ID} のスレッドがありません")
     title = str(row[0])
-    if title == title_for(year):
-        return None                      # すでに今年度版(手動で用意された場合など)
     match = _TITLE_RE.fullmatch(title)
+    if match and int(match.group(2)) == year:
+        return None                      # すでに今年度版(手動で用意された場合など)
     last = conn.execute("SELECT MAX(year) FROM official_thread_rotations").fetchone()[0]
-    old_year = int(match.group(1)) if match else None
+    old_year = int(match.group(2)) if match else None
     valid = old_year is not None and (
         old_year == last if last is not None else FIRST_YEAR - 1 <= old_year < year)
     if not valid:
@@ -162,11 +163,13 @@ def _rotate_in_transaction(conn, year):
 
     # スレ主・カテゴリ・タグは旧公式スレから引き継ぐ(レスは引き継がない)
     columns = _columns(conn, "threads")
-    copied = [c for c in ("ip_address", "category", "user_id", "tags") if c in columns]
+    copied = [c for c in ("ip_address", "category", "user_id", "tags", "is_pinned") if c in columns]
     conn.execute(
         f"INSERT INTO threads ({', '.join(['id', 'title'] + copied)}) "
         f"SELECT {', '.join(['?', '?'] + copied)} FROM threads WHERE id = ?",
-        [OFFICIAL_ID, title_for(year), new_id])
+        [OFFICIAL_ID, title_for(year, match.group(1)), new_id])
+    if "is_pinned" in columns:           # 固定表示は公式枠(ID 1)のもの。旧版には残さない
+        conn.execute("UPDATE threads SET is_pinned = 0 WHERE id = ?", [new_id])
     if "created_at" in columns:
         conn.execute("UPDATE threads SET created_at = datetime('now') "
                      "WHERE id = ? AND created_at IS NULL", [OFFICIAL_ID])
