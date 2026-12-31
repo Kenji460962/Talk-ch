@@ -1082,6 +1082,7 @@
 
     <div class="footer-area">
         <form id="bbsForm" action="{{ url_for('thread_view', thread_id=thread.id) }}" method="POST" enctype="multipart/form-data" style="margin: 0;">
+            <input type="hidden" name="tg" value="{{ thread_gen|default('') }}">
             <input type="hidden" name="ft" value="{{ form_token }}">
             <div style="position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden;" aria-hidden="true">
                 <label>空のままにしてください <input type="text" name="hp_x9" tabindex="-1" autocomplete="off" data-lpignore="true" data-1p-ignore></label>
@@ -1239,6 +1240,7 @@
             nameInput.value = currentMemberUsername;
         }
         const threadId = {{ thread.id }};
+        const threadGen = {{ (thread_gen|default(''))|tojson }};
         const isAdminUser = {{ 'true' if is_admin_user else 'false' }};
 
         let currentMode = 'realtime'; // 初期状態: リアルタイム
@@ -1428,7 +1430,7 @@
                 const controller = new AbortController();
                 const timeout = setTimeout(() => controller.abort(), 10000);
                 try {
-                    const res = await fetch(`/thread/${threadId}/get_new_replies?after_id=${cursor}`,
+                    const res = await fetch(`/thread/${threadId}/get_new_replies?after_id=${cursor}&tg=${threadGen}`,
                         { signal: controller.signal, cache: 'no-store' });
                     if (!res.ok) {
                         const error = new Error(`HTTP ${res.status}`);
@@ -1450,7 +1452,7 @@
 
         function connectWebSocket() {
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            ws = new WebSocket(`${protocol}//${window.location.host}/ws/thread/${threadId}`);
+            ws = new WebSocket(`${protocol}//${window.location.host}/ws/thread/${threadId}?tg=${threadGen}`);
 
             ws.addEventListener('open', () => {
                 wsReconnectDelay = 1000;
@@ -2776,7 +2778,7 @@ window.MY_PUBLIC_ID = {{ ((current_member.public_id if current_member else '') o
 
     // ---- 下書きの自動保存(誤って閉じる・再読み込みしても、書きかけが残る) ----
     if (ta) {
-        var KEY = 'talk_ch_draft:' + location.pathname;
+        var KEY = 'talk_ch_draft:' + location.pathname{% if thread_gen|default('') %} + ':' + {{ thread_gen|tojson }}{% endif %};
         var timer = null;
         function saveDraft() {
             try {
