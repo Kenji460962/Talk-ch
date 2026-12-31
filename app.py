@@ -46,6 +46,7 @@ import aiosqlite
 import load_control as load
 
 
+import official_thread
 import points_service
 import offerwall_gg_service
 import casino_service
@@ -125,6 +126,7 @@ redis_client = None
 _redis_listener_task = None
 _cache_cleanup_task = None
 _load_monitor_task = None
+_official_thread_task = None
 
 # =========================
 # AdGem Offer Wall 連携
@@ -392,6 +394,7 @@ async def _ensure_ban_schema():
 
 @app.on_event("startup")
 async def _startup_redis():
+    global _official_thread_task
     global redis_client, _redis_listener_task, _cache_cleanup_task
     global _http_client, _pv_writer_task, _db_maint_task, _db_runtime_ready
     # Reject an ambiguous or cross-environment Offerwall configuration before
@@ -431,6 +434,10 @@ async def _startup_redis():
     await _ensure_season_schema()
     await _ensure_perf_indexes()
     await _ensure_reply_post_num()
+    # 公式雑談スレの年度更新。停止中に年を越していた場合は、受付を始める前にここで補完する
+    official_thread.init(SQLITE_DB_PATH, _db_lock, _reset_thread_viewers, load.finish_on_cancel)
+    await official_thread.load_state()
+    await official_thread.run_once()
     await _init_read_pool()
 
     # 起動時に作ったオブジェクト(テンプレート・ルート・モジュール)はGCの走査対象から外し、
@@ -468,6 +475,7 @@ async def _startup_redis():
     _pv_writer_task = asyncio.create_task(_pv_writer())
     # 古いアクセス解析データの削除(DBとWALの肥大・集計の遅延を防ぐ)
     _db_maint_task = asyncio.create_task(_db_maintenance_loop())
+    _official_thread_task = asyncio.create_task(official_thread.loop())
     # SATA SSD(オブジェクトストレージ)の接続確認と空き容量監視
     global _storage_watch_task
     await _verify_object_storage()
@@ -480,6 +488,12 @@ async def _shutdown_redis():
     global redis_client, _redis_listener_task, _cache_cleanup_task
     global _http_client, _pv_writer_task, _db_conn, _storage_watch_task, _db_runtime_ready
     _db_runtime_ready = False
+    if _official_thread_task:
+        _official_thread_task.cancel()
+        try:
+            await _official_thread_task
+        except asyncio.CancelledError:
+            pass
     if _db_maint_task:
         _db_maint_task.cancel()
         try:
@@ -1018,6 +1032,21 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 
+# 既存のクライアントは thread_reset を受けるとページを再読み込みする
+THREAD_REPLACED_EVENT = {"type": "thread_reset", "reason": "thread_replaced"}
+THREAD_REPLACED_MESSAGE = "スレッドが新しくなりました。ページを再読み込みしてください。"
+
+
+async def _reset_thread_viewers(thread_id: int):
+    """このIDのスレが別のスレに入れ替わったとき、古い接続を配信先から外して再読み込みさせる。"""
+    _HOT_CACHE.pop(thread_id, None)
+    sockets = manager.active_connections.pop(thread_id, [])
+    manager.presence.pop(thread_id, None)
+    for ws in sockets:
+        peer = manager._peers.get(ws)
+        if peer is not None:
+            peer.enqueue_final(_ws_dumps(THREAD_REPLACED_EVENT))
+
 
 THREAD_WS_IDLE_TIMEOUT = 70  # 秒。クライアントは約25秒ごとにpingを送る。無通信が続く接続は在室から外す
 
@@ -1109,6 +1138,16 @@ async def _thread_ws_body(websocket: WebSocket, thread_id: int, ticket=None):
         return
     who = await _thread_ws_identity(websocket)
     peer = await manager.connect(thread_id, websocket, who)
+    # connect の後で確認する(接続処理中に年度更新が走っても取りこぼさない)
+    if websocket.query_params.get('tg', '') != official_thread.generation(thread_id):
+        peer.enqueue_final(_ws_dumps(THREAD_REPLACED_EVENT))
+        try:
+            await asyncio.wait_for(peer.dead.wait(), 5)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            manager.disconnect(thread_id, websocket)
+        return
     try:
         # 「サーバーはあなたをこう認識している」を本人にだけ知らせる(ログイン状態の食い違いの検出用)
         manager.send_one(websocket, {"type": "hello", "member": not who['guest']})
@@ -1757,7 +1796,7 @@ def _raise_query_error(exc):
     raise DatabaseQueryError("SQLite query failed") from exc
 
 
-async def execute_query(sql, params=None):
+async def execute_query(sql, params=None, *, want_rowcount=False):
     """ローカル SQLite(aiosqlite)へ非同期で問い合わせる。
 
     旧実装(query_d1)と同じ呼び出し形式・戻り値形式を維持する:
@@ -1789,7 +1828,7 @@ async def execute_query(sql, params=None):
             try:
                 if is_write:
                     await conn.commit()
-                    return []
+                    return cursor.rowcount if want_rowcount else []
                 return [dict(row) for row in await cursor.fetchall()]
             finally:
                 await cursor.close()
@@ -4985,7 +5024,8 @@ async def archive_old_threads(request: Request):
 
     if os.environ.get('TALKCH_ARCHIVE_DIR'):
         from local_archive import archive_local
-        return await archive_local(await _get_db_conn(), _db_lock, load.finish_on_cancel, ARCHIVE_PINNED_IDS)
+        return await archive_local(await _get_db_conn(), _db_lock, load.finish_on_cancel,
+                                   ARCHIVE_PINNED_IDS + official_thread.protected_thread_ids())
 
     days = int(os.environ.get('ARCHIVE_AFTER_DAYS', '30') or 30)
     cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
@@ -4999,7 +5039,7 @@ async def archive_old_threads(request: Request):
 
     for t in all_threads:
         tid = int(t['id'])
-        if tid in ARCHIVE_PINNED_IDS:
+        if tid in ARCHIVE_PINNED_IDS or tid in official_thread.protected_thread_ids():
             continue
 
         try:
@@ -6081,6 +6121,8 @@ async def thread_hot_topics(request: Request, thread_id: int):
 # --- リアルタイム自動更新用API ---
 @app.get('/thread/{thread_id}/get_new_replies')
 async def get_new_replies(request: Request, thread_id: int):
+    if request.query_params.get('tg', '') != official_thread.generation(thread_id):
+        return json_resp({"success": False, "error": THREAD_REPLACED_MESSAGE}, 409)
     try:
         after_id = load.parse_after_id(request.query_params.get('after_id'))
     except ValueError:
@@ -6180,6 +6222,11 @@ async def thread_view(request: Request, thread_id: int):
     if request.method == 'POST':
         form = await request.form()
         content = form.get('content') or ""
+
+        # 年度更新より前に開いた画面からの投稿が、新しいスレに混ざらないようにする
+        client_generation = form.get('tg') or ""
+        if client_generation != official_thread.generation(thread_id):
+            return json_resp({"success": False, "error": THREAD_REPLACED_MESSAGE}, 409)
 
         if len(content) > 500:
             return json_resp({"success": False, "error": "500文字以内で入力してください。"}, 400)
@@ -6298,13 +6345,18 @@ async def thread_view(request: Request, thread_id: int):
                 return json_resp({"success": False, "duplicate": True, "error": "同じ内容が連続して送信されたため、重複投稿を防止しました。"}, 409)
 
             try:
-                await execute_query(
+                # WHERE は、画像処理中などに年度更新が入った場合に備えた書き込み時点の再確認
+                inserted = await execute_query(
                     """INSERT INTO replies (thread_id, author, content, user_id, is_admin, role, image_url, ip_address, poster_public_id, visitor_token, visitor_dev, device_hash, fp, post_num) 
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(post_num), 0) + 1 FROM replies WHERE thread_id = ?))""",
+                       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(post_num), 0) + 1 FROM replies WHERE thread_id = ?)
+                       WHERE COALESCE((SELECT CAST(MAX(year) AS TEXT) FROM official_thread_rotations WHERE new_thread_id = ?), '') = ?""",
                     [thread_id, author_input, content, user_id, 1 if is_admin else 0, role_to_save, image_url, client_ip, poster_public_id,
                      request.cookies.get('user_bbs_token'), request.cookies.get(BAN_DEV_COOKIE), get_device_hash(request.headers), get_fp(request.cookies),
-                     thread_id]
+                     thread_id, thread_id, client_generation],
+                    want_rowcount=True
                 )
+                if not inserted:
+                    return json_resp({"success": False, "error": THREAD_REPLACED_MESSAGE}, 409)
                 LAST_REPLY_SIGNATURES[reply_signature] = signature_now
                 if len(LAST_REPLY_SIGNATURES) > 20000:      # 二重送信の判定は数秒で足りる。上限を超えたら古いものから捨てる
                     for _k in [k for k, v in LAST_REPLY_SIGNATURES.items() if signature_now - v > 10]:
@@ -6392,6 +6444,7 @@ async def thread_view(request: Request, thread_id: int):
         # 初回表示はテンプレート描画・転送量・体感速度への影響が大きいため、
         # 必要最小限だけ取得し、残りは「もっと見る」ボタンの追加取得に任せる。
         RECENT_REPLIES_LIMIT = 300
+        thread_gen = official_thread.generation(thread_id)
         thread_res, replies_res = await asyncio.gather(
             execute_query("SELECT * FROM threads WHERE id = ?", [thread_id]),
             execute_query(
@@ -6474,7 +6527,7 @@ async def thread_view(request: Request, thread_id: int):
             print(f"適用アイテム取得エラー(thread): {ee}")
 
     response = templates.TemplateResponse(request, 'thread.html', {
-        'thread': thread,
+        'thread': thread, 'thread_gen': thread_gen,
         'is_admin_user': is_admin_user,
         'can_hide_replies': can_access_dashboard(request),
         'can_delete_replies': can_moderate_from_dashboard(request),
