@@ -52,6 +52,7 @@ import casino_service
 import casino_games
 import game_service
 import battle_games
+import flight_simulator
 
 
 
@@ -5058,6 +5059,7 @@ async def archive_old_threads(request: Request):
 game_service.init(globals())
 battle_games.register_all(game_service)
 game_service.mount(app)
+app.include_router(flight_simulator.router)
 
 
 MAX_THREAD_TAGS = 5
