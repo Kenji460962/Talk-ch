@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Quality } from './quality.js';
-import { terrainHeight } from './terrain.js';
+import { terrainElevation, terrainHeight } from './terrain.js';
 
 const SUN = new THREE.Vector3(-0.55, 0.42, -0.72).normalize();
 
@@ -48,19 +48,46 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
   scene.add(sky);
   scene.add(new THREE.HemisphereLight(0xe3f2ff, 0x8c9583, 2.1));
   const sun = new THREE.DirectionalLight(0xfff0d9, 2.4);
+  sun.name = 'world-sun';
   sun.position.copy(SUN).multiplyScalar(1000);
+  sun.castShadow = true;
+  const shadowSize = quality === '2k' ? 2048 : quality === '1k' ? 1024 : 512;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
+  sun.shadow.bias = -0.00004;
+  sun.shadow.normalBias = 0.08;
+  sun.shadow.radius = 2;
+  scene.add(sun.target);
   scene.add(sun);
 
-  const segments = quality === '2k' ? 220 : quality === '1k' ? 160 : 112;
+  const segments = quality === '2k' ? 320 : quality === '1k' ? 220 : 160;
   const landGeometry = new THREE.PlaneGeometry(70000, 70000, segments, segments);
   landGeometry.rotateX(-Math.PI / 2);
   const landVertices = landGeometry.getAttribute('position');
+  const depths = new Float32Array(landVertices.count);
+  const relief = new Float32Array(landVertices.count);
+  const sunXZ = new THREE.Vector2(SUN.x, SUN.z).normalize();
+  const sunSlope = SUN.y / Math.hypot(SUN.x, SUN.z);
   for (let i = 0; i < landVertices.count; i++) {
-    landVertices.setY(i, terrainHeight(landVertices.getX(i), landVertices.getZ(i)) - 0.02);
+    const x = landVertices.getX(i), z = landVertices.getZ(i);
+    const h = terrainElevation(x, z);
+    landVertices.setY(i, Math.max(0, h));
+    depths[i] = Math.max(0, -h);
+    // Approximate terrain occlusion along the sun ray at several distances.
+    let shadow = 0;
+    for (const d of [250, 750, 1800, 4000]) {
+      const excess = terrainHeight(x + sunXZ.x*d, z + sunXZ.y*d) - Math.max(0,h) - d*sunSlope;
+      shadow = Math.max(shadow, THREE.MathUtils.smoothstep(excess, -d*0.035, d*0.035));
+    }
+    const basin = (terrainHeight(x+500,z)+terrainHeight(x-500,z)+terrainHeight(x,z+500)+terrainHeight(x,z-500))/4 - Math.max(0,h);
+    relief[i] = (1 - shadow*0.65) * (1 - 0.22*THREE.MathUtils.smoothstep(basin, 0, 130));
   }
+  landGeometry.setAttribute('waterDepth', new THREE.BufferAttribute(depths, 1));
+  landGeometry.setAttribute('relief', new THREE.BufferAttribute(relief, 1));
   landGeometry.computeVertexNormals();
   const land = new THREE.Mesh(landGeometry, new THREE.ShaderMaterial({
+    lights: true,
     uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
       sun: { value: SUN }, haze: { value: new THREE.Color(0xb9dcef) },
       detail: { value: quality === '2k' ? 2 : quality === '1k' ? 1 : 0 },
       grass: { value: new THREE.Color(0x778852) },
@@ -69,14 +96,29 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
       water: { value: new THREE.Color(0x387888) },
     },
     vertexShader: `
+      #include <common>
+      #include <shadowmap_pars_vertex>
+      attribute float waterDepth, relief;
+      varying float depthWater, terrainLight;
       varying vec3 world;
       varying vec3 slopeNormal;
       void main() {
-        world = (modelMatrix * vec4(position, 1.0)).xyz;
+        vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+        world = worldPosition.xyz;
         slopeNormal = normal;
-        gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+        depthWater = waterDepth;
+        terrainLight = relief;
+        vec3 transformedNormal = normalMatrix * normal;
+        #include <shadowmap_vertex>
+        gl_Position = projectionMatrix * viewMatrix * worldPosition;
       }`,
     fragmentShader: `
+      #include <common>
+      #include <packing>
+      #include <shadowmap_pars_fragment>
+      const bool receiveShadow = true;
+      #include <shadowmask_pars_fragment>
+      varying float depthWater, terrainLight;
       uniform vec3 sun, haze, grass, forest, rock, water;
       uniform float detail;
       varying vec3 world;
@@ -100,35 +142,64 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
         float steep = 1.0 - max(n.y, 0.0);
         col = mix(col, rock, smoothstep(0.025, 0.16, steep) * 0.8);
         col = mix(col, vec3(0.78,0.81,0.79), smoothstep(1650.0, 2200.0, world.y)*0.7);
-        // Irregular coastlines and a winding river in the lowlands.
-        float away = smoothstep(3800.0, 6500.0, length(p));
-        float sea = away * (1.0-smoothstep(0.28,0.32,broad + world.y/1800.0));
-        float riverX = p.x - (2200.0 + 1800.0*sin(p.y*0.00032) + 500.0*sin(p.y*0.0009));
-        float river = away * (1.0-smoothstep(85.0,120.0,abs(riverX))) *
-          (1.0-smoothstep(100.0,250.0,world.y));
-        float wet = max(sea, river);
+        float wet = smoothstep(0.2, 3.0, depthWater);
         float nearDetail = 1.0-smoothstep(800.0, 4000.0, dist);
+        // Fade frequencies by their screen-space footprint to avoid shimmer.
+        float footprint = max(fwidth(p.x), fwidth(p.y));
+        float fine = 1.0-smoothstep(1.0, 5.0, footprint);
+        float medium = 1.0-smoothstep(8.0, 40.0, footprint);
         // Broken field boundaries and canopy variation follow world coordinates.
         vec2 fieldUV = mat2(0.94,-0.34,0.34,0.94)*p / vec2(210.0,330.0) + warp;
         float field = hash(floor(fieldUV));
-        float fieldMask = (1.0-trees)*(1.0-smoothstep(3000.0,9000.0,dist));
+        float fieldMask = (1.0-trees)*(1.0-smoothstep(3000.0,9000.0,dist))*medium;
         col *= 1.0 + (field-0.5)*0.22*fieldMask;
         float canopy = noise(p*0.026 + warp*2.0);
-        col *= 1.0 + (canopy-0.5)*0.42*trees*nearDetail;
+        col *= 1.0 + (canopy-0.5)*0.42*trees*nearDetail*medium;
+        float dry = smoothstep(0.64,0.83,noise(p*0.00031+23.0))*(1.0-trees);
+        vec3 sand = vec3(0.48,0.36,0.20);
+        col = mix(col, sand, dry*0.72);
+        float rockGrain = noise(p*0.065 + warp*5.0);
+        col *= 1.0 + (rockGrain-0.5)*0.28*fine*smoothstep(0.02,0.12,steep);
+        col *= 1.0 + (noise(p*0.13)-0.5)*0.12*fine*(1.0-trees);
         if (detail > 0.0) {
           col *= 1.0 + (noise(p*0.018)-0.5)*0.23*nearDetail;
         }
         if (detail > 1.0) {
           col *= 1.0 + (noise(p*0.075)-0.5)*0.12*(1.0-smoothstep(100.0,800.0,dist));
         }
-        float diffuse = 0.52 + 0.58*max(dot(n,sun),0.0);
+        float diffuse = (0.43 + 0.67*max(dot(n,sun),0.0))*terrainLight;
         col *= diffuse;
         vec3 viewDir = normalize(cameraPosition-world);
         float fresnel = pow(1.0-max(viewDir.y,0.0), 3.0);
-        float ripple = noise(p*0.035 + warp*3.0);
-        vec3 waterCol = mix(water*(0.85+0.18*ripple), haze*0.75, fresnel*0.65);
+        float ripple = mix(0.5, noise(p*0.035 + warp*3.0), medium);
+        vec3 shallow = vec3(0.10,0.40,0.37);
+        vec3 waterBase = mix(shallow, water, smoothstep(3.0,45.0,depthWater));
+        vec3 waterCol = mix(waterBase*(0.85+0.18*ripple), haze*0.75, fresnel*0.65);
         waterCol += vec3(1.0,0.85,0.62)*pow(max(dot(reflect(-sun,n),viewDir),0.0),90.0)*0.4;
         col = mix(col, waterCol, wet);
+        // Paving and runway paint share the terrain surface and depth.
+        float aa = max(footprint, 0.08);
+        float runway = (1.0-smoothstep(47.5-aa,47.5+aa,abs(p.x))) *
+          smoothstep(-2000.0-aa,-2000.0+aa,p.y)*(1.0-smoothstep(1400.0-aa,1400.0+aa,p.y));
+        float apron = (1.0-smoothstep(70.0-aa,70.0+aa,abs(p.x-165.0))) *
+          (1.0-smoothstep(300.0-aa,300.0+aa,abs(p.y+200.0)));
+        float link = (1.0-smoothstep(60.0-aa,60.0+aa,abs(p.x-85.0))) *
+          (1.0-smoothstep(16.0-aa,16.0+aa,abs(p.y+200.0)));
+        float paving = max(runway,max(apron,link));
+        float dash = (1.0-smoothstep(0.75-aa,0.75+aa,abs(p.x))) *
+          (1.0-smoothstep(14.0-aa,14.0+aa,abs(mod(p.y+1930.0,65.0)-14.0)));
+        float edge = (1.0-smoothstep(0.6-aa,0.6+aa,abs(abs(p.x)-43.0))) *
+          (1.0-smoothstep(19.5-aa,19.5+aa,abs(mod(p.y+1950.0,40.0)-19.5)));
+        float paint = max(dash,edge)*(1.0-smoothstep(2.0,12.0,footprint));
+        col = mix(col, mix(vec3(0.055,0.065,0.075),vec3(0.75,0.74,0.66),paint),paving);
+        float shadow = getShadowMask();
+        #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+          vec3 sc = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
+          float border = min(min(sc.x,1.0-sc.x),min(sc.y,1.0-sc.y));
+          shadow = mix(1.0,shadow,smoothstep(0.0,0.08,border));
+        #endif
+        float shadowStrength = 0.48*(1.0-0.55*smoothstep(1000.0,9000.0,cameraPosition.y));
+        col *= 1.0 - shadowStrength*(1.0-shadow);
         float fog = 1.0-exp(-dist*0.000027);
         col = mix(col, haze, fog);
         gl_FragColor = vec4(col, 1.0);
@@ -136,6 +207,7 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
         #include <colorspace_fragment>
       }`,
   }));
+  land.receiveShadow = true;
   scene.add(land);
 
   const box = (w: number, h: number, d: number, color: number, x: number, y: number, z: number) => {
@@ -144,31 +216,7 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
     scene.add(obj);
     return obj;
   };
-  box(95, 0.08, 3400, 0x444b54, 0, 0.04, -300);
-  const markings: Array<[number, number, number, number]> = [];
-  for (let z = -1930; z < 1330; z += 65) markings.push([0, z, 1.5, 28]);
-  for (let z = -1950; z < 1350; z += 40) {
-    markings.push([-43, z, 1.2, 39], [43, z, 1.2, 39]);
-  }
-  for (const z of [-1870, 1270]) {
-    for (let x = -35; x <= 35; x += 7) {
-      if (x !== 0) markings.push([x, z, 3, 50]);
-    }
-  }
-  const marks = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1, 0.015, 1),
-    new THREE.MeshStandardMaterial({ color: 0xe8e7d9, roughness: 1 }), markings.length,
-  );
   const dummy = new THREE.Object3D();
-  markings.forEach(([x, z, w, d], i) => {
-    dummy.position.set(x, 0.091, z);
-    dummy.scale.set(w, 1, d);
-    dummy.updateMatrix();
-    marks.setMatrixAt(i, dummy.matrix);
-  });
-  scene.add(marks);
-  box(140, 0.06, 600, 0x5c6267, 165, 0.03, -200);
-  box(120, 0.06, 32, 0x5c6267, 85, 0.03, -200);
   for (let i = 0; i < 3; i++) {
     box(55, 16, 75, 0x78838a, 220, 8, -380 + 130 * i);
     box(59, 1.4, 79, 0x495661, 220, 16.4, -380 + 130 * i);
@@ -262,6 +310,35 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
   return sky;
 }
 
+/** Keep the local shadow map centred on the projected scene object. */
+export function createShadowTracker(scene: THREE.Scene, quality: Quality): (position: THREE.Vector3) => void {
+  const light = scene.getObjectByName('world-sun') as THREE.DirectionalLight;
+  const camera = light.shadow.camera;
+  const extent = quality === '2k' ? 350 : quality === '1k' ? 450 : 650;
+  camera.left = camera.bottom = -extent;
+  camera.right = camera.top = extent;
+  const target = new THREE.Vector3();
+  const step = 2*extent / light.shadow.mapSize.x;
+  return position => {
+    let height = Math.max(0, position.y);
+    let x = position.x, z = position.z;
+    for (let i = 0; i < 4; i++) {
+      x = position.x - SUN.x/SUN.y * (position.y-height);
+      z = position.z - SUN.z/SUN.y * (position.y-height);
+      height = terrainHeight(x,z);
+    }
+    x = Math.round(x/step)*step;
+    z = Math.round(z/step)*step;
+    target.set(x, height, z);
+    const distance = Math.max(4000, (position.y-height)/SUN.y + 2000);
+    light.target.position.copy(target);
+    light.position.copy(target).addScaledVector(SUN, distance);
+    camera.near = Math.max(1, distance - Math.max(3000, (position.y-height)/SUN.y + 1000));
+    camera.far = distance + 3000;
+    camera.updateProjectionMatrix();
+  };
+}
+
 export function createExhaust(parent: THREE.Object3D): (throttle: number, time: number) => void {
   const jets: THREE.Group[] = [];
   for (const x of [-1.05, 1.05]) {
@@ -303,6 +380,7 @@ export function disposeScene(root: THREE.Object3D): void {
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
   root.traverse((o) => {
+    if (o instanceof THREE.DirectionalLight) o.shadow.dispose();
     if (o instanceof THREE.Mesh || o instanceof THREE.Line || o instanceof THREE.Points) {
       if (o.geometry) geometries.add(o.geometry);
       const list = Array.isArray(o.material) ? o.material : [o.material];
