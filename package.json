@@ -1,0 +1,19 @@
+{
+  "name": "talk-ch-flight-simulator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/main.ts --bundle --format=esm --target=es2020 --supported:template-literal=false --minify --outfile=../../static/flight-simulator/flight.js",
+    "check": "tsc --noEmit",
+    "test": "esbuild src/physics.test.ts src/quality.test.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache --out-extension:.js=.mjs && node node_modules/.cache/physics.test.mjs && node node_modules/.cache/quality.test.mjs"
+  },
+  "dependencies": {
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.170.0",
+    "esbuild": "0.24.2",
+    "typescript": "5.7.3"
+  }
+}
