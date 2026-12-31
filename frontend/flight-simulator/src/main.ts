@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import { createModelLoader } from './model-loader.js';
+import { loadModel, TextureLoadError } from './model-loader.js';
 import { AircraftRig } from './rig.js';
 import { FlightInput } from './input.js';
 import { BOOST_THRESHOLD, clamp, createFlight, stepFlight, toggleGear, type FlightState } from './physics.js';
@@ -127,14 +127,17 @@ class FlightSession {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(62, 1, 0.5, 100000);
   private aircraft = new THREE.Group();
-  private renderer: THREE.WebGLRenderer;
-  private input: FlightInput;
+  private renderer!: THREE.WebGLRenderer;
+  private canvas: HTMLCanvasElement | null = null;
+  private context: WebGL2RenderingContext | null = null;
+  private disposed = false;
+  private input!: FlightInput;
   private sky: THREE.Mesh;
   private rig: AircraftRig;
   private exhaust: (throttle: number, time: number) => void;
   private state: FlightState;
   private lifetime = new AbortController();
-  private observer: ResizeObserver;
+  private observer!: ResizeObserver;
   private frame = 0;
   private last = 0;
   private accumulator = 0;
@@ -155,75 +158,93 @@ class FlightSession {
   private look = new THREE.Vector3();
 
   constructor(gltf: GLTF, rig: AircraftRig, runway: boolean, qualityLevel: Quality, restore?: FlightSnapshot) {
-    this.rig = rig;
-    this.state = restore?.state ?? createFlight(runway);
-    this.gearAmount = restore?.gearAmount ?? (runway ? 1 : 0);
-    if (restore) {
-      this.free = restore.free;
-      this.orbitAz = restore.orbitAz;
-      this.orbitEl = restore.orbitEl;
-      this.orbitDistance = restore.orbitDistance;
-      this.camera.position.copy(restore.cameraPosition);
-      this.cameraReady = true;
+    let modelAttached = false;
+    try {
+      this.rig = rig;
+      this.state = restore?.state ?? createFlight(runway);
+      this.gearAmount = restore?.gearAmount ?? (runway ? 1 : 0);
+      if (restore) {
+        this.free = restore.free;
+        this.orbitAz = restore.orbitAz;
+        this.orbitEl = restore.orbitEl;
+        this.orbitDistance = restore.orbitDistance;
+        this.camera.position.copy(restore.cameraPosition);
+        this.cameraReady = true;
+      }
+      const quality = QUALITY[qualityLevel];
+      // Own the canvas and context before constructing the renderer, which can
+      // itself throw after acquiring a context.
+      this.canvas = document.createElement('canvas');
+      this.context = this.canvas.getContext('webgl2', {
+        antialias: quality.antialias, alpha: false, powerPreference: 'high-performance',
+      });
+      if (!this.context) throw new Error('WebGL 2 initialization failed');
+      this.renderer = new THREE.WebGLRenderer({
+        canvas: this.canvas, context: this.context,
+        antialias: quality.antialias, alpha: false, powerPreference: 'high-performance',
+      });
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.pixelBase = Math.min(devicePixelRatio || 1, quality.maxPixelRatio);
+      this.renderScale = quality.initialScale;
+      this.renderer.setPixelRatio(this.pixelBase * this.renderScale);
+      this.renderer.domElement.className = 'flight-canvas';
+      stage.prepend(this.renderer.domElement);
+      this.sky = createWorld(this.scene, qualityLevel);
+      const model = new THREE.Group();
+      model.rotation.y = Math.PI;
+      model.scale.setScalar(7.2);
+      gltf.scene.position.y -= 0.1;
+      model.add(gltf.scene);
+      this.aircraft.add(model);
+      this.scene.add(this.aircraft);
+      modelAttached = true;
+      this.exhaust = createExhaust(this.aircraft);
+      this.input = new FlightInput(slider, element('flight-stick'), element('flight-yaw-stick'), code => {
+        if (code === 'KeyG') this.gear();
+        if (code === 'KeyC') this.cameraMode();
+        if (code === 'KeyP') this.setPaused(!this.paused);
+      }, restore?.throttle);
+      const signal = this.lifetime.signal;
+      const canvas = this.renderer.domElement;
+      canvas.addEventListener('pointerdown', e => {
+        if (!this.free || this.drag) return;
+        this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        canvas.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      }, { signal });
+      canvas.addEventListener('pointermove', e => {
+        if (!this.drag || this.drag.id !== e.pointerId) return;
+        this.orbitAz -= (e.clientX - this.drag.x) * 0.006;
+        this.orbitEl = clamp(this.orbitEl + (e.clientY - this.drag.y) * 0.006, -1.1, 1.4);
+        this.drag.x = e.clientX; this.drag.y = e.clientY;
+      }, { signal });
+      const endDrag = (e: PointerEvent) => { if (this.drag?.id === e.pointerId) this.drag = null; };
+      canvas.addEventListener('pointerup', endDrag, { signal });
+      canvas.addEventListener('pointercancel', endDrag, { signal });
+      canvas.addEventListener('lostpointercapture', endDrag, { signal });
+      canvas.addEventListener('wheel', e => {
+        if (!this.free) return;
+        this.orbitDistance = clamp(this.orbitDistance * Math.exp(e.deltaY * 0.001), 12, 180);
+        e.preventDefault();
+      }, { passive: false, signal });
+      canvas.addEventListener('webglcontextlost', e => {
+        e.preventDefault();
+        this.setPaused(true);
+        element('flight-pause-text').textContent = '描画コンテキストが失われました。再開始または終了してください。';
+        resumeButton.disabled = true;
+      }, { signal });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) this.setPaused(true);
+      }, { signal });
+      this.observer = new ResizeObserver(() => this.resize());
+      this.observer.observe(stage);
+      this.resize();
+      this.frame = requestAnimationFrame(this.tick);
+    } catch (error) {
+      this.dispose();
+      if (!modelAttached) disposeScene(gltf.scene);
+      throw error;
     }
-    const quality = QUALITY[qualityLevel];
-    this.renderer = new THREE.WebGLRenderer({ antialias: quality.antialias, alpha: false, powerPreference: 'high-performance' });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.pixelBase = Math.min(devicePixelRatio || 1, quality.maxPixelRatio);
-    this.renderScale = quality.initialScale;
-    this.renderer.setPixelRatio(this.pixelBase * this.renderScale);
-    this.renderer.domElement.className = 'flight-canvas';
-    stage.prepend(this.renderer.domElement);
-    this.sky = createWorld(this.scene);
-    const model = new THREE.Group();
-    model.rotation.y = Math.PI;
-    model.scale.setScalar(7.2);
-    gltf.scene.position.y -= 0.1;
-    model.add(gltf.scene);
-    this.aircraft.add(model);
-    this.scene.add(this.aircraft);
-    this.exhaust = createExhaust(this.aircraft);
-    this.input = new FlightInput(slider, element('flight-stick'), element('flight-yaw-stick'), code => {
-      if (code === 'KeyG') this.gear();
-      if (code === 'KeyC') this.cameraMode();
-      if (code === 'KeyP') this.setPaused(!this.paused);
-    }, restore?.throttle);
-    const signal = this.lifetime.signal;
-    const canvas = this.renderer.domElement;
-    canvas.addEventListener('pointerdown', e => {
-      if (!this.free || this.drag) return;
-      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
-      canvas.setPointerCapture(e.pointerId);
-      e.preventDefault();
-    }, { signal });
-    canvas.addEventListener('pointermove', e => {
-      if (!this.drag || this.drag.id !== e.pointerId) return;
-      this.orbitAz -= (e.clientX - this.drag.x) * 0.006;
-      this.orbitEl = clamp(this.orbitEl + (e.clientY - this.drag.y) * 0.006, -1.1, 1.4);
-      this.drag.x = e.clientX; this.drag.y = e.clientY;
-    }, { signal });
-    const endDrag = (e: PointerEvent) => { if (this.drag?.id === e.pointerId) this.drag = null; };
-    canvas.addEventListener('pointerup', endDrag, { signal });
-    canvas.addEventListener('pointercancel', endDrag, { signal });
-    canvas.addEventListener('lostpointercapture', endDrag, { signal });
-    canvas.addEventListener('wheel', e => {
-      if (!this.free) return;
-      this.orbitDistance = clamp(this.orbitDistance * Math.exp(e.deltaY * 0.001), 12, 180);
-      e.preventDefault();
-    }, { passive: false, signal });
-    canvas.addEventListener('webglcontextlost', e => {
-      e.preventDefault();
-      this.setPaused(true);
-      element('flight-pause-text').textContent = '描画コンテキストが失われました。再開始または終了してください。';
-      resumeButton.disabled = true;
-    }, { signal });
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) this.setPaused(true);
-    }, { signal });
-    this.observer = new ResizeObserver(() => this.resize());
-    this.observer.observe(stage);
-    this.resize();
-    this.frame = requestAnimationFrame(this.tick);
   }
 
   private resize(): void {
@@ -372,14 +393,20 @@ class FlightSession {
     }
   }
   dispose(): void {
-    cancelAnimationFrame(this.frame);
-    this.lifetime.abort();
-    this.observer.disconnect();
-    this.input.dispose();
-    disposeScene(this.scene);
-    this.renderer.dispose();
-    this.renderer.forceContextLoss();
-    this.renderer.domElement.remove();
+    if (this.disposed) return;
+    this.disposed = true;
+    // Cleanup must continue even if initialization stopped partway through.
+    const release = (fn: () => void) => { try { fn(); } catch { /* continue releasing */ } };
+    release(() => cancelAnimationFrame(this.frame));
+    release(() => this.lifetime.abort());
+    release(() => this.observer?.disconnect());
+    release(() => this.input?.dispose());
+    release(() => disposeScene(this.scene));
+    release(() => this.renderer?.dispose());
+    release(() => this.context?.getExtension('WEBGL_lose_context')?.loseContext());
+    release(() => this.canvas?.remove());
+    this.context = null;
+    this.canvas = null;
   }
 }
 
@@ -412,8 +439,8 @@ async function start(): Promise<void> {
     const response = await fetch(modelUrl, { signal: controller.signal });
     if (!response.ok) throw new Error('Model fetch failed');
     const bytes = await response.arrayBuffer();
-    model = await createModelLoader(maxTexture, controller.signal).parseAsync(
-      bytes, new URL('.', new URL(modelUrl, window.location.href)).href);
+    model = await loadModel(bytes, new URL('.', new URL(modelUrl, window.location.href)).href,
+      maxTexture, controller.signal);
     if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
     const rig = await AircraftRig.create(model);
     await textureLimit(model.scene, maxTexture, controller.signal);
@@ -421,8 +448,10 @@ async function start(): Promise<void> {
     hud.hidden = false;
     loading.hidden = true;
     cameraButton.textContent = '視点 追従';
-    session = new FlightSession(model, rig, location.value === 'runway', level, restore);
+    // The constructor owns the model, including when initialization fails.
+    const ownedModel = model;
     model = null;
+    session = new FlightSession(ownedModel, rig, location.value === 'runway', level, restore);
     loadingController = null;
     pendingFlight = null;
     saveQuality(level);
@@ -439,8 +468,11 @@ async function start(): Promise<void> {
   } catch (error) {
     if (model) disposeScene(model.scene);
     if (id !== generation) return;
+    session?.dispose();
+    session = null;
     loadingController = null;
     showMenu(controller.signal.aborted ? '読み込みをキャンセルしました。' :
+      error instanceof TextureLoadError ? 'テクスチャを読み込めませんでした。再試行してください。' :
       pendingFlight ? '機体を読み込めませんでした。飛行状態を保持しています。再試行できます。' :
         '機体を読み込めませんでした。通信状態とWebGL対応を確認し、再試行してください。');
   }
