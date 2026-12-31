@@ -4,7 +4,7 @@ import { loadModel, TextureLoadError } from './model-loader.js';
 import { AircraftRig } from './rig.js';
 import { FlightInput } from './input.js';
 import { BOOST_THRESHOLD, clamp, createFlight, stepFlight, toggleGear, type FlightState } from './physics.js';
-import { createExhaust, createWorld, disposeScene } from './world.js';
+import { createExhaust, createShadowTracker, createWorld, disposeScene } from './world.js';
 import { terrainHeight } from './terrain.js';
 import { isQuality, QUALITY, readQuality, saveQuality, type Quality } from './quality.js';
 
@@ -125,9 +125,10 @@ function textureLimit(scene: THREE.Object3D, maxSize: number, signal: AbortSigna
 
 class FlightSession {
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(62, 1, 0.5, 100000);
+  private camera = new THREE.PerspectiveCamera(62, 1, 2, 100000);
   private aircraft = new THREE.Group();
   private renderer!: THREE.WebGLRenderer;
+  private updateShadow!: (position: THREE.Vector3) => void;
   private canvas: HTMLCanvasElement | null = null;
   private context: WebGL2RenderingContext | null = null;
   private disposed = false;
@@ -184,12 +185,18 @@ class FlightSession {
         antialias: quality.antialias, alpha: false, powerPreference: 'high-performance',
       });
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.pixelBase = Math.min(devicePixelRatio || 1, quality.maxPixelRatio);
       this.renderScale = quality.initialScale;
       this.renderer.setPixelRatio(this.pixelBase * this.renderScale);
       this.renderer.domElement.className = 'flight-canvas';
       stage.prepend(this.renderer.domElement);
       this.sky = createWorld(this.scene, qualityLevel);
+      this.updateShadow = createShadowTracker(this.scene, qualityLevel);
+      gltf.scene.traverse(object => {
+        if (object instanceof THREE.Mesh) object.castShadow = true;
+      });
       const model = new THREE.Group();
       model.rotation.y = Math.PI;
       model.scale.setScalar(7.2);
@@ -288,6 +295,7 @@ class FlightSession {
     this.exhaust(controls.throttle, this.state.elapsed);
     this.updateCamera(dt);
     this.sky.position.copy(this.camera.position);
+    this.updateShadow(this.state.position);
     this.renderer.render(this.scene, this.camera);
     this.hudTime += dt;
     if (this.hudTime > 0.1) {
@@ -360,6 +368,7 @@ class FlightSession {
     this.exhaust(controls.throttle, this.state.elapsed);
     this.updateCamera(0);
     this.sky.position.copy(this.camera.position);
+    this.updateShadow(this.state.position);
     this.renderer.render(this.scene, this.camera);
     this.updateHud(controls.throttle);
   }
