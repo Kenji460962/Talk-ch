@@ -218,10 +218,28 @@ export function createWorld(scene: THREE.Scene, quality: Quality, hour = 12): TH
         col = mix(col, rock, smoothstep(0.025, 0.16, steep) * 0.8);
         col = mix(col, vec3(0.78,0.81,0.79), smoothstep(1650.0, 2200.0, world.y)*0.7);
         float coast = 16000.0 + 2400.0*sin(p.y*0.00024) + 800.0*sin(p.y*0.00063);
-        float coastal = smoothstep(coast-200.0,coast+550.0,p.x) * (1.0-smoothstep(0.0,35.0,world.y));
+        float coastal = smoothstep(coast-100.0,coast+180.0,p.x) * (1.0-smoothstep(0.0,35.0,world.y));
         float lakeR = length((p-vec2(-9000.0,4000.0))/vec2(2400.0,1700.0));
-        float lakeShore = (1.0-smoothstep(0.72,0.98,lakeR))*(1.0-smoothstep(0.0,25.0,world.y));
-        float wet = max(smoothstep(0.2,8.0,depthWater), max(coastal,lakeShore));
+        float shoreNoise = noise(p*0.003 + 12.0)-0.5;
+        float lakeShore = (1.0-smoothstep(0.84,0.91,lakeR+shoreNoise*0.05)) *
+          (1.0-smoothstep(0.0,25.0,world.y));
+        // Evaluate shorelines per fragment to avoid the coarse terrain grid
+        // becoming visible at the water boundary.
+        float riverZ = -6500.0 + 1700.0*sin(p.x*0.00028) + 500.0*sin(p.x*0.00071);
+        float riverD = abs(p.y-riverZ) + shoreNoise*65.0;
+        float riverAA = max(12.0,fwidth(riverD));
+        float riverShore = (1.0-smoothstep(360.0-riverAA,360.0+riverAA,riverD)) *
+          smoothstep(-30000.0,-25000.0,p.x)*(1.0-smoothstep(18000.0,22000.0,p.x)) *
+          (1.0-smoothstep(70.0,120.0,world.y));
+        float valleyAxis = -11000.0 + 1600.0*sin(p.y*0.00022) + 450.0*sin(p.y*0.00061);
+        float brookX = valleyAxis + 180.0*sin(p.y*0.0011);
+        float brookWidth = 330.0 + 90.0*cos(p.y*0.0008);
+        float brook = (1.0-smoothstep(brookWidth*0.50,brookWidth*0.78,
+          abs(p.x-brookX)+shoreNoise*35.0)) * smoothstep(-26000.0,-21000.0,p.y) *
+          (1.0-smoothstep(17000.0,23000.0,p.y))*(1.0-smoothstep(0.0,35.0,world.y));
+        float wet = max(max(coastal,lakeShore),max(riverShore,brook));
+        float shore = 4.0*wet*(1.0-wet);
+        col = mix(col,vec3(0.36,0.29,0.18),shore*0.72);
         float nearDetail = 1.0-smoothstep(800.0, 4000.0, dist);
         // Fade frequencies by their screen-space footprint to avoid shimmer.
         float footprint = max(fwidth(p.x), fwidth(p.y));
@@ -274,9 +292,9 @@ export function createWorld(scene: THREE.Scene, quality: Quality, hour = 12): TH
         col *= diffuse;
         vec3 viewDir = normalize(cameraPosition-world);
         if (wet > 0.001) {
-          float sea = smoothstep(42.0,55.0,depthWater);
+          float sea = coastal;
           float lake = (1.0-sea)*smoothstep(20.0,26.0,depthWater);
-          float river = 1.0-max(sea,lake);
+          float river = max(riverShore,brook)*(1.0-sea);
           vec2 wp = p + warp*24.0;
           vec2 slope = waveSlope(wp,normalize(vec2(0.8,0.6)),0.055,0.65,0.12+sea*0.14,footprint);
           slope += waveSlope(wp,normalize(vec2(-0.35,0.94)),0.17,-0.9,0.08,footprint);
@@ -291,7 +309,14 @@ export function createWorld(scene: THREE.Scene, quality: Quality, hour = 12): TH
           vec3 wn = normalize(vec3(-slope.x,1.0,-slope.y));
           float fresnel = 0.02 + 0.98*pow(1.0-max(dot(wn,viewDir),0.0),5.0);
           vec3 shallow = vec3(0.10,0.40,0.32);
-          vec3 waterBase = mix(shallow, water, smoothstep(3.0,45.0,depthWater));
+          float waterDepth = max(depthWater, max(riverShore,brook)*12.0);
+          vec3 waterBase = mix(shallow, water, smoothstep(3.0,45.0,waterDepth));
+          waterBase *= 0.86 + 0.22*noise(p*0.009+warp*3.0);
+          // Shallow water reveals a warmer, mottled bed.
+          float shallows = 1.0-smoothstep(2.0,22.0,waterDepth);
+          float bed = noise(p*0.07+warp*4.0);
+          waterBase = mix(waterBase,vec3(0.27,0.37,0.21)*(0.8+0.3*bed),
+            shallows*0.24*medium);
           waterBase *= 0.90 + 0.10*max(dot(wn,sun),0.0);
           vec3 reflected = airColor(reflect(-viewDir,wn),sun,world.y);
           vec3 halfVector = normalize(sun+viewDir);
@@ -299,6 +324,8 @@ export function createWorld(scene: THREE.Scene, quality: Quality, hour = 12): TH
           vec3 waterCol = mix(waterBase,reflected,clamp(fresnel,0.0,1.0));
           waterCol *= mix(0.12,1.0,daylight);
           waterCol += vec3(1.0,0.82,0.56)*glint*0.8*smoothstep(0.0,0.04,sun.y);
+          float foam = shore * smoothstep(0.52,0.76,noise(p*0.10+environmentTime*0.08)) * fine;
+          waterCol = mix(waterCol,vec3(0.74,0.83,0.78)*daylight,foam*0.38);
           col = mix(col,waterCol,wet);
         }
         // Paving and runway paint share the terrain surface and depth.
