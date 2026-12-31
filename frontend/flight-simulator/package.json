@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc --noEmit && esbuild src/main.ts --bundle --format=esm --target=es2020 --supported:template-literal=false --minify --outfile=../../static/flight-simulator/flight.js",
     "check": "tsc --noEmit",
-    "test": "esbuild src/physics.test.ts src/quality.test.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache --out-extension:.js=.mjs && node node_modules/.cache/physics.test.mjs && node node_modules/.cache/quality.test.mjs"
+    "test": "esbuild src/physics.test.ts src/quality.test.ts src/terrain.test.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache --out-extension:.js=.mjs && node node_modules/.cache/physics.test.mjs && node node_modules/.cache/quality.test.mjs && node node_modules/.cache/terrain.test.mjs"
   },
   "dependencies": {
     "three": "0.170.0"
