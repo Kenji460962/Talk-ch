@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Quality } from './quality.js';
 import { terrainHeight } from './terrain.js';
 
 const SUN = new THREE.Vector3(-0.55, 0.42, -0.72).normalize();
@@ -10,7 +11,7 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-export function createWorld(scene: THREE.Scene): THREE.Mesh {
+export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
   scene.background = new THREE.Color(0xa9d5ee);
   scene.fog = new THREE.FogExp2(0xa9d5ee, 0.000038);
   const sky = new THREE.Mesh(
@@ -50,58 +51,92 @@ export function createWorld(scene: THREE.Scene): THREE.Mesh {
   sun.position.copy(SUN).multiplyScalar(1000);
   scene.add(sun);
 
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(100000, 100000),
-    new THREE.ShaderMaterial({
-      uniforms: {
-        grassA: { value: new THREE.Color(0x657c50) },
-        grassB: { value: new THREE.Color(0x9b9c70) },
-        haze: { value: new THREE.Color(0xa9d5ee) },
-      },
-      vertexShader: `
-        varying vec3 world;
-        void main() {
-          vec4 p = modelMatrix * vec4(position, 1.0);
-          world = p.xyz;
-          gl_Position = projectionMatrix * viewMatrix * p;
-        }`,
-      fragmentShader: `
-        uniform vec3 grassA;
-        uniform vec3 grassB;
-        uniform vec3 haze;
-        varying vec3 world;
-        float hash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+  const segments = quality === '2k' ? 220 : quality === '1k' ? 160 : 112;
+  const landGeometry = new THREE.PlaneGeometry(70000, 70000, segments, segments);
+  landGeometry.rotateX(-Math.PI / 2);
+  const landVertices = landGeometry.getAttribute('position');
+  for (let i = 0; i < landVertices.count; i++) {
+    landVertices.setY(i, terrainHeight(landVertices.getX(i), landVertices.getZ(i)) - 0.02);
+  }
+  landGeometry.computeVertexNormals();
+  const land = new THREE.Mesh(landGeometry, new THREE.ShaderMaterial({
+    uniforms: {
+      sun: { value: SUN }, haze: { value: new THREE.Color(0xb9dcef) },
+      detail: { value: quality === '2k' ? 2 : quality === '1k' ? 1 : 0 },
+      grass: { value: new THREE.Color(0x778852) },
+      forest: { value: new THREE.Color(0x314c32) },
+      rock: { value: new THREE.Color(0x9b9585) },
+      water: { value: new THREE.Color(0x387888) },
+    },
+    vertexShader: `
+      varying vec3 world;
+      varying vec3 slopeNormal;
+      void main() {
+        world = (modelMatrix * vec4(position, 1.0)).xyz;
+        slopeNormal = normal;
+        gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 sun, haze, grass, forest, rock, water;
+      uniform float detail;
+      varying vec3 world;
+      varying vec3 slopeNormal;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f*f*(3.0-2.0*f);
+        return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+          mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+      }
+      void main() {
+        vec2 p = world.xz;
+        float dist = distance(cameraPosition, world);
+        vec3 n = normalize(slopeNormal);
+        float broad = noise(p * 0.00019 + 13.0);
+        vec2 warp = vec2(noise(p*0.00042), noise(p*0.00042+8.0)) - 0.5;
+        float patches = noise(p*0.0011 + warp*2.5);
+        float trees = smoothstep(0.40, 0.70, patches*0.55 + broad*0.45);
+        vec3 col = mix(grass, forest, trees);
+        float steep = 1.0 - max(n.y, 0.0);
+        col = mix(col, rock, smoothstep(0.025, 0.16, steep) * 0.8);
+        col = mix(col, vec3(0.78,0.81,0.79), smoothstep(1650.0, 2200.0, world.y)*0.7);
+        // Irregular coastlines and a winding river in the lowlands.
+        float away = smoothstep(3800.0, 6500.0, length(p));
+        float sea = away * (1.0-smoothstep(0.28,0.32,broad + world.y/1800.0));
+        float riverX = p.x - (2200.0 + 1800.0*sin(p.y*0.00032) + 500.0*sin(p.y*0.0009));
+        float river = away * (1.0-smoothstep(85.0,120.0,abs(riverX))) *
+          (1.0-smoothstep(100.0,250.0,world.y));
+        float wet = max(sea, river);
+        float nearDetail = 1.0-smoothstep(800.0, 4000.0, dist);
+        // Broken field boundaries and canopy variation follow world coordinates.
+        vec2 fieldUV = mat2(0.94,-0.34,0.34,0.94)*p / vec2(210.0,330.0) + warp;
+        float field = hash(floor(fieldUV));
+        float fieldMask = (1.0-trees)*(1.0-smoothstep(3000.0,9000.0,dist));
+        col *= 1.0 + (field-0.5)*0.22*fieldMask;
+        float canopy = noise(p*0.026 + warp*2.0);
+        col *= 1.0 + (canopy-0.5)*0.42*trees*nearDetail;
+        if (detail > 0.0) {
+          col *= 1.0 + (noise(p*0.018)-0.5)*0.23*nearDetail;
         }
-        float noise(vec2 p) {
-          vec2 i = floor(p), f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-                     mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0)), f.x), f.y);
+        if (detail > 1.0) {
+          col *= 1.0 + (noise(p*0.075)-0.5)*0.12*(1.0-smoothstep(100.0,800.0,dist));
         }
-        void main() {
-          float dist = distance(cameraPosition, world);
-          vec2 p = mat2(0.94, -0.34, 0.34, 0.94) * world.xz;
-          float n = noise(p * 0.00045) * 0.65 + noise(p * 0.0016) * 0.35;
-          vec2 fields = p / vec2(290.0, 410.0);
-          fields += vec2(noise(p * 0.0008), noise(p * 0.0007 + 9.0)) * 0.45;
-          float field = hash(floor(fields));
-          vec3 col = mix(grassA, grassB, clamp(n * 0.65 + field * 0.35, 0.0, 1.0));
-          vec2 edge = min(fract(fields), 1.0 - fract(fields));
-          vec2 aa = max(fwidth(fields), vec2(0.0001));
-          float border = 1.0 - min(min(edge.x / aa.x, edge.y / aa.y), 1.0);
-          col = mix(col, col * 0.72, border * (1.0 - smoothstep(2500.0, 7500.0, dist)));
-          float rows = sin(p.x * 0.38 + field * 20.0) * 0.025;
-          col *= 1.0 + rows * (1.0 - smoothstep(200.0, 900.0, dist));
-          col = mix(col, haze, 1.0 - exp(-dist * dist * 0.000000001444));
-          gl_FragColor = vec4(col, 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }`,
-    }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  scene.add(ground);
+        float diffuse = 0.52 + 0.58*max(dot(n,sun),0.0);
+        col *= diffuse;
+        vec3 viewDir = normalize(cameraPosition-world);
+        float fresnel = pow(1.0-max(viewDir.y,0.0), 3.0);
+        float ripple = noise(p*0.035 + warp*3.0);
+        vec3 waterCol = mix(water*(0.85+0.18*ripple), haze*0.75, fresnel*0.65);
+        waterCol += vec3(1.0,0.85,0.62)*pow(max(dot(reflect(-sun,n),viewDir),0.0),90.0)*0.4;
+        col = mix(col, waterCol, wet);
+        float fog = 1.0-exp(-dist*0.000027);
+        col = mix(col, haze, fog);
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  }));
+  scene.add(land);
 
   const box = (w: number, h: number, d: number, color: number, x: number, y: number, z: number) => {
     const obj = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color, roughness: 0.95 }));
@@ -140,33 +175,19 @@ export function createWorld(scene: THREE.Scene): THREE.Mesh {
   }
 
   const random = seededRandom(71);
-  const hillsGeometry = new THREE.PlaneGeometry(70000, 70000, 140, 140);
-  hillsGeometry.rotateX(-Math.PI / 2);
-  const vertices = hillsGeometry.getAttribute('position');
-  const hillColors = new Float32Array(vertices.count * 3);
-  const low = new THREE.Color(0x788565), high = new THREE.Color(0x8c8c7b), tint = new THREE.Color();
-  for (let i = 0; i < vertices.count; i++) {
-    const h = terrainHeight(vertices.getX(i), vertices.getZ(i));
-    vertices.setY(i, h - 0.7);
-    tint.copy(low).lerp(high, Math.min(1, h / 1800));
-    tint.toArray(hillColors, i * 3);
-  }
-  hillsGeometry.setAttribute('color', new THREE.BufferAttribute(hillColors, 3));
-  hillsGeometry.computeVertexNormals();
-  scene.add(new THREE.Mesh(hillsGeometry, new THREE.MeshStandardMaterial({
-    vertexColors: true, roughness: 1,
-  })));
   // Small instanced groves and settlements give the airfield a sense of scale.
+  const treeCount = quality === '2k' ? 3600 : quality === '1k' ? 1800 : 600;
   const trees = new THREE.InstancedMesh(
     new THREE.IcosahedronGeometry(1, 0),
-    new THREE.MeshStandardMaterial({ color: 0x496642, roughness: 1, flatShading: true }), 720,
+    new THREE.MeshStandardMaterial({ color: 0x496642, roughness: 1, flatShading: true }), treeCount,
   );
-  for (let i = 0; i < 720; i++) {
-    const grove = Math.floor(i / 24);
+  for (let i = 0; i < treeCount; i++) {
+    const grove = Math.floor(i / (treeCount / 30));
     const angle = grove * 2.39996;
     const radius = 1700 + (grove % 6) * 850;
     dummy.position.set(Math.cos(angle) * radius + (random() - 0.5) * 230,
-      3.5 + random() * 3, Math.sin(angle) * radius + (random() - 0.5) * 230);
+      0, Math.sin(angle) * radius + (random() - 0.5) * 230);
+    dummy.position.y = terrainHeight(dummy.position.x, dummy.position.z) + 4;
     dummy.rotation.set(0, random() * 6.28, 0);
     dummy.scale.set(3 + random() * 3, 5 + random() * 5, 3 + random() * 3);
     dummy.updateMatrix();
@@ -182,6 +203,7 @@ export function createWorld(scene: THREE.Scene): THREE.Mesh {
     const h = 4 + random() * 7;
     dummy.position.set(Math.cos(a) * 3800 + (i % 5 - 2) * 24,
       h / 2, Math.sin(a) * 3800 + (Math.floor(i / 5) % 5 - 2) * 27);
+    dummy.position.y += terrainHeight(dummy.position.x, dummy.position.z);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(12 + random() * 5, h, 13 + random() * 7);
     dummy.updateMatrix();
@@ -189,11 +211,44 @@ export function createWorld(scene: THREE.Scene): THREE.Mesh {
     houses.setColorAt(i, new THREE.Color([0xa99a81, 0xc2b7a4, 0x9d9f98][i % 3]));
   }
   scene.add(houses);
+  const cloudCount = quality === '2k' ? 120 : quality === '1k' ? 75 : 35;
   const clouds = new THREE.InstancedMesh(
-    new THREE.IcosahedronGeometry(1, 2),
-    new THREE.MeshStandardMaterial({ color: 0xe5eff5, roughness: 1, flatShading: false }), 90,
+    new THREE.IcosahedronGeometry(1, quality === '2k' ? 2 : 1),
+    new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      uniforms: { sun: { value: SUN }, haze: { value: new THREE.Color(0xb9dcef) } },
+      vertexShader: `
+        varying vec3 world, norm;
+        varying float seed;
+        void main() {
+          vec4 p = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          world = p.xyz;
+          // Instance scaling is nonuniform. Transform normals with its inverse scale.
+          mat3 m = mat3(instanceMatrix);
+          vec3 invScale = vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]));
+          norm = normalize(mat3(modelMatrix) * m * (normal / invScale));
+          seed = dot(instanceMatrix[3].xz,vec2(0.0013,0.0007));
+          gl_Position = projectionMatrix * viewMatrix * p;
+        }`,
+      fragmentShader: `
+        uniform vec3 sun, haze;
+        varying vec3 world, norm;
+        varying float seed;
+        void main() {
+          vec3 n = normalize(norm);
+          vec3 eye = normalize(cameraPosition-world);
+          float edge = smoothstep(0.0,0.48,max(dot(n,eye),0.0));
+          float wisps = 0.92 + 0.08*sin(world.x*0.012 + sin(world.z*0.009) + seed);
+          float lit = 0.62 + 0.38*max(dot(n,sun),0.0);
+          vec3 col = mix(vec3(0.56,0.65,0.72),vec3(1.0,0.98,0.91),lit);
+          float fog = 1.0-exp(-distance(cameraPosition,world)*0.000027);
+          gl_FragColor = vec4(mix(col,haze,fog), 0.78*edge*wisps);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    }), cloudCount,
   );
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < cloudCount; i++) {
     const cluster = Math.floor(i / 5);
     const x = Math.sin(cluster * 2.4) * (5000 + (cluster % 4) * 2600);
     const z = Math.cos(cluster * 2.4) * (5000 + (cluster % 4) * 2600);
