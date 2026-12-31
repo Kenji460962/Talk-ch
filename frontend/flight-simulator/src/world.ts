@@ -2,7 +2,44 @@ import * as THREE from 'three';
 import type { Quality } from './quality.js';
 import { terrainElevation, terrainHeight } from './terrain.js';
 
-const SUN = new THREE.Vector3(-0.55, 0.42, -0.72).normalize();
+/** Stylized local solar path, with daylight from 06:00 to 18:00. */
+function solarDirection(hour: number): THREE.Vector3 {
+  const angle = (hour - 6) * Math.PI / 12;
+  return new THREE.Vector3(Math.cos(angle)*0.95, Math.sin(angle)*0.9, -0.65).normalize();
+}
+
+// Shared height-dependent scattering approximation for the sky and terrain.
+const ATMOSPHERE = `
+  vec3 airColor(vec3 ray, vec3 sunDir, float altitude) {
+    float high = smoothstep(0.0, 18000.0, max(altitude, 0.0));
+    vec3 horizon = mix(vec3(0.48,0.68,0.83), vec3(0.26,0.45,0.68), high);
+    vec3 zenith = mix(vec3(0.055,0.19,0.48), vec3(0.018,0.065,0.20), high);
+    vec3 col = mix(horizon, zenith, pow(max(ray.y,0.0),0.65));
+    float mu = max(dot(ray,sunDir),0.0);
+    col += vec3(1.0,0.73,0.42)*(0.12*pow(mu,12.0)+0.3*pow(mu,96.0));
+    float daylight = smoothstep(-0.14,0.12,sunDir.y);
+    float twilight = (1.0-smoothstep(0.03,0.36,abs(sunDir.y))) *
+      pow(max(dot(ray,normalize(vec3(sunDir.x,0.08,sunDir.z))),0.0),3.0);
+    col = mix(col,vec3(0.95,0.38,0.16),twilight*0.55*daylight);
+    return mix(vec3(0.008,0.015,0.045),col,daylight);
+  }
+  float airTransmission(vec3 eye, vec3 point, float quality) {
+    float a = max(eye.y,0.0)/1800.0;
+    float b = max(point.y,0.0)/1800.0;
+    float delta = b-a;
+    float meanDensity = quality < 0.5 ? exp(-(a+b)*0.5) :
+      (abs(delta) < 0.001 ? exp(-a) : (exp(-a)-exp(-b))/delta);
+    float opticalDepth = distance(eye,point)*(0.000010 + 0.000035*max(meanDensity,0.0));
+    if (quality > 1.5) {
+      float lowA = max(eye.y,0.0)/550.0;
+      float lowB = max(point.y,0.0)/550.0;
+      float lowDelta = lowB-lowA;
+      float mist = abs(lowDelta)<0.001 ? exp(-lowA) : (exp(-lowA)-exp(-lowB))/lowDelta;
+      opticalDepth += distance(eye,point)*0.000012*max(mist,0.0);
+    }
+    return exp(-opticalDepth);
+  }
+`;
 
 function seededRandom(seed: number): () => number {
   return () => {
@@ -11,7 +48,9 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
+export function createWorld(scene: THREE.Scene, quality: Quality, hour = 12): THREE.Mesh {
+  const solar = solarDirection(hour);
+  const environmentTime = { value: 0 };
   scene.background = new THREE.Color(0xa9d5ee);
   scene.fog = new THREE.FogExp2(0xa9d5ee, 0.000038);
   const sky = new THREE.Mesh(
@@ -19,7 +58,7 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
     new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false,
       uniforms: {
-        sun: { value: SUN }, zenith: { value: new THREE.Color(0x3779bb) },
+        sun: { value: solar }, zenith: { value: new THREE.Color(0x3779bb) },
         horizon: { value: new THREE.Color(0xb9dcef) },
       },
       vertexShader: `
@@ -29,15 +68,17 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }`,
       fragmentShader: `
+        ${ATMOSPHERE}
         uniform vec3 sun;
         uniform vec3 zenith;
         uniform vec3 horizon;
         varying vec3 direction;
         void main() {
           vec3 d = normalize(direction);
-          vec3 col = mix(horizon, zenith, pow(max(d.y, 0.0), 0.65));
+          vec3 col = airColor(d, sun, cameraPosition.y);
           float s = max(dot(d, sun), 0.0);
-          col += vec3(1.0, 0.72, 0.38) * (0.18 * pow(s, 40.0) + 1.5 * smoothstep(0.9995, 0.9998, s));
+          col += vec3(1.0, 0.72, 0.38) * smoothstep(0.0,0.04,sun.y) *
+            (0.18 * pow(s, 40.0) + 1.5 * smoothstep(0.9995, 0.9998, s));
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -45,12 +86,18 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
     }),
   );
   sky.frustumCulled = false;
+  sky.userData.environmentTime = environmentTime;
   scene.add(sky);
-  scene.add(new THREE.HemisphereLight(0xe3f2ff, 0x8c9583, 2.1));
+  const hemisphere = new THREE.HemisphereLight(0xe3f2ff, 0x8c9583, 2.1);
+  scene.add(hemisphere);
   const sun = new THREE.DirectionalLight(0xfff0d9, 2.4);
   sun.name = 'world-sun';
-  sun.position.copy(SUN).multiplyScalar(1000);
-  sun.castShadow = true;
+  sun.position.copy(solar).multiplyScalar(1000);
+  sun.castShadow = solar.y > 0.01;
+  sun.userData.solar = solar;
+  sun.intensity = 2.4 * THREE.MathUtils.smoothstep(solar.y, -0.04, 0.15);
+  sun.color.lerp(new THREE.Color(0xff9b57), 1-THREE.MathUtils.smoothstep(solar.y, 0.05, 0.5));
+  hemisphere.intensity = 0.3 + 1.8*THREE.MathUtils.smoothstep(solar.y,-0.12,0.2);
   const shadowSize = quality === '2k' ? 2048 : quality === '1k' ? 1024 : 512;
   sun.shadow.mapSize.set(shadowSize, shadowSize);
   sun.shadow.bias = -0.00004;
@@ -65,22 +112,38 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
   const landVertices = landGeometry.getAttribute('position');
   const depths = new Float32Array(landVertices.count);
   const relief = new Float32Array(landVertices.count);
-  const sunXZ = new THREE.Vector2(SUN.x, SUN.z).normalize();
-  const sunSlope = SUN.y / Math.hypot(SUN.x, SUN.z);
   for (let i = 0; i < landVertices.count; i++) {
-    const x = landVertices.getX(i), z = landVertices.getZ(i);
-    const h = terrainElevation(x, z);
+    const h = terrainElevation(landVertices.getX(i), landVertices.getZ(i));
     landVertices.setY(i, Math.max(0, h));
     depths[i] = Math.max(0, -h);
-    // Approximate terrain occlusion along the sun ray at several distances.
-    let shadow = 0;
-    for (const d of [250, 750, 1800, 4000]) {
-      const excess = terrainHeight(x + sunXZ.x*d, z + sunXZ.y*d) - Math.max(0,h) - d*sunSlope;
-      shadow = Math.max(shadow, THREE.MathUtils.smoothstep(excess, -d*0.035, d*0.035));
-    }
-    const basin = (terrainHeight(x+500,z)+terrainHeight(x-500,z)+terrainHeight(x,z+500)+terrainHeight(x,z-500))/4 - Math.max(0,h);
-    relief[i] = (1 - shadow*0.65) * (1 - 0.22*THREE.MathUtils.smoothstep(basin, 0, 130));
   }
+  const bakeRelief = () => {
+    const sunXZ = new THREE.Vector2(solar.x, solar.z).normalize();
+    const sunSlope = solar.y / Math.hypot(solar.x, solar.z);
+    for (let i = 0; i < landVertices.count; i++) {
+      const x = landVertices.getX(i), z = landVertices.getZ(i), h = landVertices.getY(i);
+      let shadow = 0;
+      if (solar.y > 0.01) {
+        for (const d of [250, 750, 1800, 4000]) {
+          const excess = terrainHeight(x + sunXZ.x*d, z + sunXZ.y*d) - h - d*sunSlope;
+          shadow = Math.max(shadow, THREE.MathUtils.smoothstep(excess, -d*0.035, d*0.035));
+        }
+      }
+      const basin = (terrainHeight(x+500,z)+terrainHeight(x-500,z)+terrainHeight(x,z+500)+terrainHeight(x,z-500))/4 - h;
+      relief[i] = (1 - shadow*0.65) * (1 - 0.22*THREE.MathUtils.smoothstep(basin, 0, 130));
+    }
+    const attribute = landGeometry.getAttribute('relief');
+    if (attribute) attribute.needsUpdate = true;
+  };
+  bakeRelief();
+  sky.userData.setHour = (next: number) => {
+    solar.copy(solarDirection(next));
+    sun.castShadow = solar.y > 0.01;
+    sun.intensity = 2.4 * THREE.MathUtils.smoothstep(solar.y, -0.04, 0.15);
+    sun.color.set(0xfff0d9).lerp(new THREE.Color(0xff9b57), 1-THREE.MathUtils.smoothstep(solar.y, 0.05, 0.5));
+    hemisphere.intensity = 0.3 + 1.8*THREE.MathUtils.smoothstep(solar.y,-0.12,0.2);
+    bakeRelief();
+  };
   landGeometry.setAttribute('waterDepth', new THREE.BufferAttribute(depths, 1));
   landGeometry.setAttribute('relief', new THREE.BufferAttribute(relief, 1));
   landGeometry.computeVertexNormals();
@@ -88,7 +151,8 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
     lights: true,
     uniforms: {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
-      sun: { value: SUN }, haze: { value: new THREE.Color(0xb9dcef) },
+      environmentTime,
+      sun: { value: solar }, haze: { value: new THREE.Color(0xb9dcef) },
       detail: { value: quality === '2k' ? 2 : quality === '1k' ? 1 : 0 },
       grass: { value: new THREE.Color(0x778852) },
       forest: { value: new THREE.Color(0x314c32) },
@@ -113,6 +177,7 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
         gl_Position = projectionMatrix * viewMatrix * worldPosition;
       }`,
     fragmentShader: `
+      ${ATMOSPHERE}
       #include <common>
       #include <packing>
       #include <shadowmap_pars_fragment>
@@ -120,7 +185,7 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
       #include <shadowmask_pars_fragment>
       varying float depthWater, terrainLight;
       uniform vec3 sun, haze, grass, forest, rock, water;
-      uniform float detail;
+      uniform float detail, environmentTime;
       varying vec3 world;
       varying vec3 slopeNormal;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -129,6 +194,16 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
         f = f*f*(3.0-2.0*f);
         return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
           mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+      }
+      vec2 waveSlope(vec2 p, vec2 direction, float frequency, float speed, float amplitude, float footprint) {
+        vec2 across = vec2(-direction.y,direction.x);
+        vec2 q = vec2(dot(p,direction),dot(p,across)*0.43)*frequency;
+        q += vec2(environmentTime*speed*0.3,environmentTime*speed*0.08) + direction*19.0;
+        float e = 0.14;
+        float along = noise(q+vec2(e,0))-noise(q-vec2(e,0));
+        float crosswise = noise(q+vec2(0,e))-noise(q-vec2(0,e));
+        float band = 1.0-smoothstep(0.45,2.5,footprint*frequency);
+        return (direction*along + across*crosswise*0.43)*(amplitude*band/e);
       }
       void main() {
         vec2 p = world.xz;
@@ -142,7 +217,11 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
         float steep = 1.0 - max(n.y, 0.0);
         col = mix(col, rock, smoothstep(0.025, 0.16, steep) * 0.8);
         col = mix(col, vec3(0.78,0.81,0.79), smoothstep(1650.0, 2200.0, world.y)*0.7);
-        float wet = smoothstep(0.2, 3.0, depthWater);
+        float coast = 16000.0 + 2400.0*sin(p.y*0.00024) + 800.0*sin(p.y*0.00063);
+        float coastal = smoothstep(coast-200.0,coast+550.0,p.x) * (1.0-smoothstep(0.0,35.0,world.y));
+        float lakeR = length((p-vec2(-9000.0,4000.0))/vec2(2400.0,1700.0));
+        float lakeShore = (1.0-smoothstep(0.72,0.98,lakeR))*(1.0-smoothstep(0.0,25.0,world.y));
+        float wet = max(smoothstep(0.2,8.0,depthWater), max(coastal,lakeShore));
         float nearDetail = 1.0-smoothstep(800.0, 4000.0, dist);
         // Fade frequencies by their screen-space footprint to avoid shimmer.
         float footprint = max(fwidth(p.x), fwidth(p.y));
@@ -152,14 +231,22 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
         vec2 fieldUV = mat2(0.94,-0.34,0.34,0.94)*p / vec2(210.0,330.0) + warp;
         float field = hash(floor(fieldUV));
         float fieldMask = (1.0-trees)*(1.0-smoothstep(3000.0,9000.0,dist))*medium;
-        col *= 1.0 + (field-0.5)*0.22*fieldMask;
+        col *= 1.0 + (field-0.5)*0.38*fieldMask;
         float canopy = noise(p*0.026 + warp*2.0);
-        col *= 1.0 + (canopy-0.5)*0.42*trees*nearDetail*medium;
-        float dry = smoothstep(0.64,0.83,noise(p*0.00031+23.0))*(1.0-trees);
+        col *= 1.0 + (canopy-0.5)*0.85*trees*nearDetail*medium;
+        float desertR = length((p+vec2(18500.0,15000.0))/vec2(6700.0,5200.0));
+        float desert = 1.0-smoothstep(0.72,1.18,desertR);
+        float dry = max(desert,smoothstep(0.64,0.83,noise(p*0.00031+23.0))*(1.0-trees)*0.4);
         vec3 sand = vec3(0.48,0.36,0.20);
-        col = mix(col, sand, dry*0.72);
+        float dune = sin(p.x*0.008+p.y*0.002+noise(p*0.0007+9.0)*9.0)*0.5+0.5;
+        col = mix(col, sand*(0.86+0.23*dune), dry*0.9);
+        float rockMask = smoothstep(0.025,0.13,steep);
         float rockGrain = noise(p*0.065 + warp*5.0);
-        col *= 1.0 + (rockGrain-0.5)*0.28*fine*smoothstep(0.02,0.12,steep);
+        float strataPhase = world.y*0.14 + noise(p*0.008)*8.0 + noise(p*0.027)*2.0;
+        float strataBand = 1.0-smoothstep(0.6,2.8,fwidth(strataPhase));
+        float strata = sin(strataPhase)*0.5+0.5;
+        col *= 1.0 + ((rockGrain-0.5)*0.5*fine + (strata-0.5)*0.32*strataBand)*rockMask;
+        col = mix(col, col*vec3(1.12,0.92,0.78), rockMask*strata*strataBand*0.3);
         col *= 1.0 + (noise(p*0.13)-0.5)*0.12*fine*(1.0-trees);
         if (detail > 0.0) {
           col *= 1.0 + (noise(p*0.018)-0.5)*0.23*nearDetail;
@@ -167,16 +254,53 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
         if (detail > 1.0) {
           col *= 1.0 + (noise(p*0.075)-0.5)*0.12*(1.0-smoothstep(100.0,800.0,dist));
         }
-        float diffuse = (0.43 + 0.67*max(dot(n,sun),0.0))*terrainLight;
+        // Perturb the lighting normal with a filtered, world-space height gradient.
+        if (detail > 0.0) {
+          float scale = 0.035;
+          vec2 q = p*scale;
+          float h0 = noise(q);
+          vec2 grad = vec2(noise(q+vec2(0.12,0))-h0, noise(q+vec2(0,0.12))-h0);
+          n = normalize(n + vec3(-grad.x,0.0,-grad.y)*5.5*medium);
+          if (detail > 1.0) {
+            vec2 fineQ = p*0.16;
+            float base = noise(fineQ);
+            vec2 fineGrad = vec2(noise(fineQ+vec2(0.15,0))-base,
+              noise(fineQ+vec2(0,0.15))-base);
+            n = normalize(n + vec3(-fineGrad.x,0.0,-fineGrad.y)*2.0*fine);
+          }
+        }
+        float daylight = smoothstep(-0.14,0.12,sun.y);
+        float diffuse = (mix(0.10,0.43,daylight) + 0.67*daylight*max(dot(n,sun),0.0))*terrainLight;
         col *= diffuse;
         vec3 viewDir = normalize(cameraPosition-world);
-        float fresnel = pow(1.0-max(viewDir.y,0.0), 3.0);
-        float ripple = mix(0.5, noise(p*0.035 + warp*3.0), medium);
-        vec3 shallow = vec3(0.10,0.40,0.37);
-        vec3 waterBase = mix(shallow, water, smoothstep(3.0,45.0,depthWater));
-        vec3 waterCol = mix(waterBase*(0.85+0.18*ripple), haze*0.75, fresnel*0.65);
-        waterCol += vec3(1.0,0.85,0.62)*pow(max(dot(reflect(-sun,n),viewDir),0.0),90.0)*0.4;
-        col = mix(col, waterCol, wet);
+        if (wet > 0.001) {
+          float sea = smoothstep(42.0,55.0,depthWater);
+          float lake = (1.0-sea)*smoothstep(20.0,26.0,depthWater);
+          float river = 1.0-max(sea,lake);
+          vec2 wp = p + warp*24.0;
+          vec2 slope = waveSlope(wp,normalize(vec2(0.8,0.6)),0.055,0.65,0.12+sea*0.14,footprint);
+          slope += waveSlope(wp,normalize(vec2(-0.35,0.94)),0.17,-0.9,0.08,footprint);
+          if (detail > 0.0) {
+            slope += waveSlope(wp,normalize(vec2(0.92,0.38)),0.48,1.4,0.075,footprint);
+            slope += waveSlope(wp,normalize(vec2(-0.78,0.62)),0.31,1.1,0.065,footprint);
+          }
+          if (detail > 1.0) {
+            slope += waveSlope(wp,normalize(vec2(0.4,-0.91)),1.7,2.1,0.04,footprint);
+          }
+          slope += river*waveSlope(p,vec2(1.0,0.0),0.38,-2.5,0.085,footprint);
+          vec3 wn = normalize(vec3(-slope.x,1.0,-slope.y));
+          float fresnel = 0.02 + 0.98*pow(1.0-max(dot(wn,viewDir),0.0),5.0);
+          vec3 shallow = vec3(0.10,0.40,0.32);
+          vec3 waterBase = mix(shallow, water, smoothstep(3.0,45.0,depthWater));
+          waterBase *= 0.90 + 0.10*max(dot(wn,sun),0.0);
+          vec3 reflected = airColor(reflect(-viewDir,wn),sun,world.y);
+          vec3 halfVector = normalize(sun+viewDir);
+          float glint = pow(max(dot(wn,halfVector),0.0), mix(90.0,240.0,detail*0.5));
+          vec3 waterCol = mix(waterBase,reflected,clamp(fresnel,0.0,1.0));
+          waterCol *= mix(0.12,1.0,daylight);
+          waterCol += vec3(1.0,0.82,0.56)*glint*0.8*smoothstep(0.0,0.04,sun.y);
+          col = mix(col,waterCol,wet);
+        }
         // Paving and runway paint share the terrain surface and depth.
         float aa = max(footprint, 0.08);
         float runway = (1.0-smoothstep(47.5-aa,47.5+aa,abs(p.x))) *
@@ -200,8 +324,11 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
         #endif
         float shadowStrength = 0.48*(1.0-0.55*smoothstep(1000.0,9000.0,cameraPosition.y));
         col *= 1.0 - shadowStrength*(1.0-shadow);
-        float fog = 1.0-exp(-dist*0.000027);
-        col = mix(col, haze, fog);
+        vec3 ray = normalize(world-cameraPosition);
+        float transmission = airTransmission(cameraPosition,world,detail);
+        // Match the atmosphere before the finite terrain boundary is reached.
+        transmission *= 1.0-smoothstep(26000.0,34500.0,max(abs(world.x),abs(world.z)));
+        col = mix(airColor(ray,sun,cameraPosition.y),col,transmission);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -261,48 +388,93 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
   scene.add(houses);
   const cloudCount = quality === '2k' ? 120 : quality === '1k' ? 75 : 35;
   const clouds = new THREE.InstancedMesh(
-    new THREE.IcosahedronGeometry(1, quality === '2k' ? 2 : 1),
+    new THREE.IcosahedronGeometry(1.16, quality === '2k' ? 2 : 1),
     new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
-      uniforms: { sun: { value: SUN }, haze: { value: new THREE.Color(0xb9dcef) } },
+      uniforms: { sun: { value: solar }, samples: { value: quality === '2k' ? 8 : quality === '1k' ? 5 : 3 } },
       vertexShader: `
-        varying vec3 world, norm;
+        uniform vec3 sun;
+        varying vec3 world, localPosition, localEye, localSun;
         varying float seed;
         void main() {
           vec4 p = modelMatrix * instanceMatrix * vec4(position, 1.0);
           world = p.xyz;
-          // Instance scaling is nonuniform. Transform normals with its inverse scale.
-          mat3 m = mat3(instanceMatrix);
-          vec3 invScale = vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]));
-          norm = normalize(mat3(modelMatrix) * m * (normal / invScale));
+          mat4 inv = inverse(modelMatrix * instanceMatrix);
+          localEye = (inv * vec4(cameraPosition,1.0)).xyz;
+          localSun = normalize(mat3(inv)*sun);
+          localPosition = position;
           seed = dot(instanceMatrix[3].xz,vec2(0.0013,0.0007));
           gl_Position = projectionMatrix * viewMatrix * p;
         }`,
       fragmentShader: `
-        uniform vec3 sun, haze;
-        varying vec3 world, norm;
+        ${ATMOSPHERE}
+        uniform vec3 sun;
+        uniform float samples;
+        varying vec3 world, localPosition, localEye, localSun;
         varying float seed;
+        float hash3(vec3 p) {
+          p = fract(p*0.1031);
+          p += dot(p,p.yzx+33.33);
+          return fract((p.x+p.y)*p.z);
+        }
+        float noise3(vec3 p) {
+          vec3 i = floor(p), f = fract(p);
+          f = f*f*(3.0-2.0*f);
+          return mix(
+            mix(mix(hash3(i),hash3(i+vec3(1,0,0)),f.x),
+                mix(hash3(i+vec3(0,1,0)),hash3(i+vec3(1,1,0)),f.x),f.y),
+            mix(mix(hash3(i+vec3(0,0,1)),hash3(i+vec3(1,0,1)),f.x),
+                mix(hash3(i+vec3(0,1,1)),hash3(i+vec3(1,1,1)),f.x),f.y),f.z);
+        }
+        float density(vec3 p) {
+          vec3 q = p*2.7 + vec3(seed,seed*0.37,seed*0.71);
+          float turbulence = noise3(q)*0.72 + noise3(q*2.1+7.0)*0.28;
+          return smoothstep(0.0,0.5,1.0-dot(p,p)+(turbulence-0.5)*0.85-0.18);
+        }
         void main() {
-          vec3 n = normalize(norm);
-          vec3 eye = normalize(cameraPosition-world);
-          float edge = smoothstep(0.0,0.48,max(dot(n,eye),0.0));
-          float wisps = 0.92 + 0.08*sin(world.x*0.012 + sin(world.z*0.009) + seed);
-          float lit = 0.62 + 0.38*max(dot(n,sun),0.0);
-          vec3 col = mix(vec3(0.56,0.65,0.72),vec3(1.0,0.98,0.91),lit);
-          float fog = 1.0-exp(-distance(cameraPosition,world)*0.000027);
-          gl_FragColor = vec4(mix(col,haze,fog), 0.78*edge*wisps);
+          vec3 ray = normalize(localPosition-localEye);
+          float b = dot(localEye,ray);
+          float disc = b*b-dot(localEye,localEye)+1.21;
+          if (disc <= 0.0) discard;
+          float start = max(0.0,-b-sqrt(disc));
+          float end = -b+sqrt(disc);
+          float stepSize = max(0.0,end-start)/samples;
+          vec3 color = vec3(0.0);
+          float alpha = 0.0;
+          for (int i=0; i<8; i++) {
+            if (float(i)>=samples) break;
+            vec3 p = localEye + ray*(start+(float(i)+0.5)*stepSize);
+            float d = density(p);
+            float a = 1.0-exp(-d*stepSize*2.0);
+            float shade = density(p+localSun*0.28);
+            float light = clamp(0.78+p.y*0.16-shade*0.38,0.2,1.0);
+            vec3 lit = mix(vec3(0.40,0.49,0.60),vec3(1.0,0.98,0.93),light);
+            color += (1.0-alpha)*a*lit;
+            alpha += (1.0-alpha)*a;
+          }
+          if (alpha < 0.01) discard;
+          float transmission = airTransmission(cameraPosition,world,1.0);
+          vec3 air = airColor(normalize(world-cameraPosition),sun,cameraPosition.y);
+          float daylight = smoothstep(-0.14,0.12,sun.y);
+          vec3 cloudColor = color/alpha * mix(vec3(0.08,0.10,0.18),vec3(1.0),daylight);
+          gl_FragColor = vec4(mix(air,cloudColor,transmission),alpha);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
     }), cloudCount,
   );
   for (let i = 0; i < cloudCount; i++) {
-    const cluster = Math.floor(i / 5);
+    const cluster = Math.floor(i / 8);
+    const lobe = i % 8;
     const x = Math.sin(cluster * 2.4) * (5000 + (cluster % 4) * 2600);
     const z = Math.cos(cluster * 2.4) * (5000 + (cluster % 4) * 2600);
-    dummy.position.set(x + (random() - 0.5) * 780, 1700 + (cluster % 5) * 410 + random() * 150, z + (random() - 0.5) * 600);
+    const tower = lobe > 4;
+    dummy.position.set(x + (random() - 0.5) * (tower ? 430 : 1050),
+      1700 + (cluster % 5) * 410 + (tower ? 90 + random()*130 : random()*45),
+      z + (random() - 0.5) * 650);
     dummy.rotation.set(0, random() * 6.28, 0);
-    dummy.scale.set(160 + random() * 300, 75 + random() * 115, 150 + random() * 220);
+    dummy.scale.set(tower ? 140+random()*130 : 240+random()*250,
+      tower ? 110+random()*140 : 55+random()*65, 150+random()*220);
     dummy.updateMatrix();
     clouds.setMatrixAt(i, dummy.matrix);
   }
@@ -310,9 +482,19 @@ export function createWorld(scene: THREE.Scene, quality: Quality): THREE.Mesh {
   return sky;
 }
 
+/** The animation clock advances only when the flight loop is running. */
+export function updateEnvironment(sky: THREE.Mesh, elapsed: number): void {
+  sky.userData.environmentTime.value = elapsed;
+}
+
+export function setWorldHour(sky: THREE.Mesh, hour: number): void {
+  sky.userData.setHour(hour);
+}
+
 /** Keep the local shadow map centred on the projected scene object. */
 export function createShadowTracker(scene: THREE.Scene, quality: Quality): (position: THREE.Vector3) => void {
   const light = scene.getObjectByName('world-sun') as THREE.DirectionalLight;
+  const solar = light.userData.solar as THREE.Vector3;
   const camera = light.shadow.camera;
   const extent = quality === '2k' ? 350 : quality === '1k' ? 450 : 650;
   camera.left = camera.bottom = -extent;
@@ -320,20 +502,21 @@ export function createShadowTracker(scene: THREE.Scene, quality: Quality): (posi
   const target = new THREE.Vector3();
   const step = 2*extent / light.shadow.mapSize.x;
   return position => {
+    if (solar.y <= 0.01) return;
     let height = Math.max(0, position.y);
     let x = position.x, z = position.z;
     for (let i = 0; i < 4; i++) {
-      x = position.x - SUN.x/SUN.y * (position.y-height);
-      z = position.z - SUN.z/SUN.y * (position.y-height);
+      x = position.x - solar.x/solar.y * (position.y-height);
+      z = position.z - solar.z/solar.y * (position.y-height);
       height = terrainHeight(x,z);
     }
     x = Math.round(x/step)*step;
     z = Math.round(z/step)*step;
     target.set(x, height, z);
-    const distance = Math.max(4000, (position.y-height)/SUN.y + 2000);
+    const distance = Math.max(4000, (position.y-height)/solar.y + 2000);
     light.target.position.copy(target);
-    light.position.copy(target).addScaledVector(SUN, distance);
-    camera.near = Math.max(1, distance - Math.max(3000, (position.y-height)/SUN.y + 1000));
+    light.position.copy(target).addScaledVector(solar, distance);
+    camera.near = Math.max(1, distance - Math.max(3000, (position.y-height)/solar.y + 1000));
     camera.far = distance + 3000;
     camera.updateProjectionMatrix();
   };
