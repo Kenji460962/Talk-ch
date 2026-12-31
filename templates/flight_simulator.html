@@ -30,6 +30,9 @@
               <option value="runway">滑走路から</option>
             </select>
           </label>
+          <label>時刻
+            <select id="flight-start-hour"></select>
+          </label>
           <fieldset class="flight-quality-options">
             <legend>画質を選択</legend>
             <label class="flight-quality-option">
@@ -98,7 +101,10 @@
       </div>
       <div id="flight-settings" class="flight-overlay" hidden>
         <div class="flight-dialog">
-          <h2>画質設定</h2>
+          <h2>表示設定</h2>
+          <label>時刻
+            <select id="flight-settings-hour"></select>
+          </label>
           <label>画質
             <select id="flight-settings-quality">
               <option value="2k">画質重視 · 2K</option>
