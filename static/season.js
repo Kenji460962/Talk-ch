@@ -258,7 +258,6 @@
         setTimeout(function () { timer = setInterval(tick, 1000); tick(); }, 300);
     }
 
-    // ヘッダーの一言(標準のクリスマス文言のときだけ差し替え、OFFで元に戻す)
     var subOrig = null;
     function setGreeting() {
         var el = document.querySelector('.brand-sub');
