@@ -266,7 +266,7 @@
         if (subOrig === null) subOrig = el.textContent;
         if (subOrig.indexOf('Christmas') < 0) return;
         var opened = forceDone || new Date().getMonth() === 0;
-        el.textContent = !on ? subOrig : opened ? 'あけましておめでとうございます' : 'よいお年をお迎えください';
+        el.textContent = !on ? subOrig : opened ? 'Happy new year!!' : 'New year comming soon...';
     }
 
     // クリスマス: 垂れ下がる電飾(100px幅のSVGを横に並べる)
