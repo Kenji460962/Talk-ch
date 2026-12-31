@@ -29,10 +29,6 @@ const settingsQuality = element<HTMLSelectElement>('flight-settings-quality');
 const startHour = element<HTMLSelectElement>('flight-start-hour');
 const settingsHour = element<HTMLSelectElement>('flight-settings-hour');
 let selectedHour = readHour();
-for (let hour = 0; hour < 24; hour++) {
-  const label = String(hour).padStart(2, '0') + ':00';
-  for (const select of [startHour, settingsHour]) select.add(new Option(label, String(hour)));
-}
 startHour.value = String(selectedHour);
 const settingsDescription = element('flight-settings-description');
 const discardButton = element<HTMLButtonElement>('flight-discard');
