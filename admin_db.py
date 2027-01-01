@@ -172,7 +172,7 @@ form.s{display:flex;gap:8px;flex-wrap:wrap;align-items:center} form.s select,for
 @media(max-width:640px){button{padding:12px 18px}}
 """
 SEC_HEADERS = {
-    "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "same-origin",
     "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
                                 "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
