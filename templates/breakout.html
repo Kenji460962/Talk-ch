@@ -15,8 +15,11 @@
   .top { display:flex; justify-content:space-between; align-items:center; font-size:13px; color:var(--sub); margin-bottom:8px; }
   .top a { color:var(--sub); text-decoration:none; }
   h1 { font-size:18px; margin:0; color:var(--text); }
-  .hud { display:flex; justify-content:space-between; font-size:14px; font-weight:700; margin-bottom:6px; font-variant-numeric:tabular-nums; }
+  .hud { display:flex; justify-content:space-between; align-items:center; font-size:14px; font-weight:700; margin-bottom:6px; font-variant-numeric:tabular-nums; }
   .hud span small { font-weight:400; color:var(--sub); margin-right:4px; }
+  .pbtn { border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); font-weight:700; font-size:13px; white-space:nowrap; cursor:pointer; touch-action:manipulation; }
+  .pbtn:disabled { opacity:.4; cursor:default; }
+  .pbtn { padding:6px 12px; }
   .boardbox { position:relative; margin:0 auto; }
   canvas { width:100%; display:block; background:var(--board); border-radius:8px; border:2px solid var(--line); touch-action:none; }
   .overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
@@ -25,22 +28,25 @@
   .overlay h2 { margin:0; font-size:22px; } .overlay p { margin:0; font-size:13px; opacity:.85; line-height:1.5; }
   .btn { border:0; background:var(--accent); color:#1a1200; font-weight:700; padding:10px 22px; border-radius:999px; font-size:15px; cursor:pointer; }
   .help { margin-top:10px; font-size:12px; color:var(--sub); text-align:center; }
+  .sprite { position:absolute; width:0; height:0; overflow:hidden; }
+  .svgi { width:1em; height:1em; vertical-align:-.125em; flex:none; }
 </style>
 </head>
 <body>
+<svg class="sprite" aria-hidden="true"><symbol id="i-back" viewBox="0 0 24 24"><path fill="currentColor" d="M11 4C9 6 6 9 3 12C6 15 9 18 11 20C12 19 12 18 11 17C10 16 9 15 8 14C12 14 17 14 20 14C22 14 22 10 20 10C17 10 12 10 8 10C9 9 10 8 11 7C12 6 12 5 11 4Z"/></symbol><symbol id="i-left" viewBox="0 0 24 24"><path fill="currentColor" d="M4 10.5C3 11 3 13 4 13.5C8 16 12 18.5 16 20.5C17.5 21 18 20 18 19C18 14 18 10 18 5C18 4 17.5 3 16 3.500C12 5.5 8 8 4 10.5Z"/></symbol><symbol id="i-right" viewBox="0 0 24 24"><path fill="currentColor" d="M20 10.5C21 11 21 13 20 13.5C16 16 12 18.5 8 20.5C6.500 21 6 20 6 19C6 14 6 10 6 5C6 4 6.500 3 8 3.500C12 5.500 16 8 20 10.500Z"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path fill="currentColor" d="M10.500 19C11 20 13 20 13.500 19C16 15 18.500 11 20.500 7C21 5.500 20 5 19 5C14 5 10 5 5 5C4 5 3 5.500 3.500 7C5.500 11 8 15 10.500 19Z"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" d="M6 5C6 3 10 3 10 5C10 10 10 14 10 19C10 21 6 21 6 19C6 14 6 10 6 5ZM14 5C14 3 18 3 18 5C18 10 18 14 18 19C18 21 14 21 14 19C14 14 14 10 14 5Z"/></symbol><symbol id="i-heart" viewBox="0 0 24 24"><path fill="currentColor" d="M12 21C7 17 2 13 2 8.500C2 5 4.500 3 7 3C9 3 11 4 12 6C13 4 15 3 17 3C19.500 3 22 5 22 8.500C22 13 17 17 12 21Z"/></symbol><symbol id="i-rot" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M19 12C19 16 16 19 12 19C8 19 5 16 5 12C5 8 8 5 12 5C15 5 17 6.500 18.500 9M19 4C19 6 19 7.500 18.500 9C17 9 15.500 9 14 8.500"/></symbol><symbol id="i-hard" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M12 3C12 6 12 11 12 15M6 10C8 12 10 14 12 16C14 14 16 12 18 10M5 21C9 21 15 21 19 21"/></symbol><symbol id="i-rotccw" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M5 12C5 16 8 19 12 19C16 19 19 16 19 12C19 8 16 5 12 5C9 5 7 6.500 5.500 9M5 4C5 6 5 7.500 5.500 9C7 9 8.500 9 10 8.500"/></symbol></svg>
 <div class="wrap">
-  <div class="top"><a href="/?tab=games">← ホームへ戻る</a><h1>🏓 ブロック崩し</h1><span id="best-label"></span></div>
-  <div class="hud"><span><small>SCORE</small><b id="score">0</b></span><span><small>LEVEL</small><b id="level">1</b></span><span><small>LIFE</small><b id="life">♥♥♥</b></span></div>
+  <div class="top"><a href="/?tab=games"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-back"/></svg> ホーム</a><h1>ブロック崩し</h1><span id="best-label"></span></div>
+  <div class="hud"><span><small>SCORE</small><b id="score">0</b></span><span><small>LEVEL</small><b id="level">1</b></span><span><small>LIFE</small><b id="life"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"/></svg><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"/></svg><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"/></svg></b></span><button type="button" class="pbtn" id="pause-btn" disabled><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pause"/></svg> ポーズ</button></div>
 
   <div class="boardbox">
     <canvas id="cv" width="480" height="640"></canvas>
     <div class="overlay" id="overlay">
       <h2 id="ov-title">ブロック崩し</h2>
-      <p id="ov-msg">画面を左右になぞってパドルを動かす(PCはマウス / ←→キー)<br>タップ・クリック・Spaceでボール発射</p>
+      <p id="ov-msg">画面を左右になぞってパドルを動かす(PCはマウス / 左右キー)<br>タップ・クリック・Spaceでボール発射</p>
       <button class="btn" id="ov-btn">スタート</button>
     </div>
   </div>
-  <div class="help">指でなぞるとパドルが動きます(指が隠れないよう相対移動) / P: ポーズ<br><a href="/rankings">🏆 ランキングを見る</a></div>
+  <div class="help">指でなぞるとパドルが動きます(指が隠れないよう相対移動) / P: ポーズ<br><a href="/rankings">ランキングを見る</a></div>
 </div>
 
 <script nonce="{{ nonce }}">
@@ -101,7 +107,7 @@
     speedBase = 330 + (level - 1) * 28;   // px/s
     resetBall(); updateHud();
   };
-  const updateHud = () => { $('score').textContent = score; $('level').textContent = level; $('life').textContent = '♥'.repeat(Math.max(0, lives)); };
+  const updateHud = () => { $('score').textContent = score; $('level').textContent = level; $('life').innerHTML = '<svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heart"/></svg>'.repeat(Math.max(0, lives)); };
 
   const launch = () => {
     if (state !== 'playing' || !ball.stuck) return;
@@ -179,22 +185,29 @@
   function start() {
     startSession();
     score = 0; level = 1; lives = 3; setupLevel();
-    state = 'playing'; overlay.classList.add('hide');
+    state = 'playing'; syncPause(); overlay.classList.add('hide');
     last = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
   }
   async function gameOver() {
-    state = 'over'; cancelAnimationFrame(raf); draw();
+    state = 'over'; syncPause(); cancelAnimationFrame(raf); draw();
     const isBest = saveBest(score);
     $('ov-title').textContent = 'GAME OVER';
-    $('ov-msg').textContent = `スコア ${score} / Lv.${level}` + (isBest && score > 0 ? '  ★ベスト更新!' : '');
+    $('ov-msg').textContent = `スコア ${score} / Lv.${level}` + (isBest && score > 0 ? '(ベスト更新!)' : '');
     $('ov-btn').textContent = 'もう一度'; overlay.classList.remove('hide');
     $('ov-msg').textContent += rankText(await submitScore(score, level));
   }
+  const syncPause = () => {
+    const btn = $('pause-btn');
+    btn.disabled = state !== 'playing' && state !== 'paused';
+    btn.innerHTML = state === 'paused' ? '<svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right"/></svg> 再開' : '<svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pause"/></svg> ポーズ';
+  };
   const pause = () => {
-    if (state === 'playing') { state = 'paused'; $('ov-title').textContent = 'ポーズ中'; $('ov-msg').textContent = 'Pキーかボタンで再開'; $('ov-btn').textContent = '再開'; overlay.classList.remove('hide'); }
+    if (state === 'playing') { state = 'paused'; cancelAnimationFrame(raf); $('ov-title').textContent = 'ポーズ中'; $('ov-msg').textContent = 'Pキーかボタンで再開'; $('ov-btn').textContent = '再開'; overlay.classList.remove('hide'); }
     else if (state === 'paused') { state = 'playing'; overlay.classList.add('hide'); last = performance.now(); raf = requestAnimationFrame(loop); }
+    syncPause();
   };
   $('ov-btn').onclick = () => { if (state === 'paused') pause(); else start(); };
+  $('pause-btn').onclick = e => { e.currentTarget.blur(); pause(); };   // blur: Spaceキーでボタンが再度押されないように
   document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 
   // 入力
@@ -217,7 +230,7 @@
 
   // 画面サイズに合わせてゲーム画面の大きさを調整(縦横どちらでも全体が見える)
   const fit = () => {
-    const w = Math.max(220, Math.min(480, innerWidth - 24, (innerHeight - 120) * 0.75));
+    const w = Math.max(220, Math.min(480, innerWidth - 24, (innerHeight - 135) * 0.75));
     document.querySelector('.boardbox').style.width = w + 'px';
   };
   fit(); addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 200));
