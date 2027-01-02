@@ -11,18 +11,21 @@
   body { margin:0; font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:var(--text); }
   html, body { overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-text-size-adjust:100%; }
   body { padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  .wrap { max-width:640px; margin:0 auto; padding:12px 12px 40px; }
-  .top { display:flex; justify-content:space-between; align-items:center; font-size:13px; color:var(--sub); margin-bottom:8px; }
+  .wrap { max-width:640px; margin:0 auto; padding:6px 8px 40px; }
+  .top { display:flex; justify-content:space-between; align-items:center; font-size:13px; color:var(--sub); margin-bottom:4px; }
   .top a { color:var(--sub); text-decoration:none; }
   h1 { font-size:18px; margin:0; color:var(--text); }
-  .stage { display:flex; gap:12px; justify-content:center; align-items:flex-start; }
-  .boardbox { position:relative; width:min(60vw, 300px); }
+  .stage { display:flex; gap:8px; justify-content:center; align-items:flex-start; }
+  .boardbox { position:relative; width:min(80vw, 520px); }
   canvas#board { width:100%; display:block; background:var(--board); border-radius:8px; border:2px solid var(--line); touch-action:none; }
-  .side { width:min(30vw, 130px); display:flex; flex-direction:column; gap:10px; }
-  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  .side { width:clamp(76px, 20vw, 130px); display:flex; flex-direction:column; gap:8px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:5px 6px; }
   .panel .lb { font-size:11px; color:var(--sub); }
-  .panel .v { font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .panel .v { font-size:17px; font-weight:700; font-variant-numeric:tabular-nums; }
   canvas#next { width:100%; display:block; background:var(--board); border-radius:6px; }
+  .pbtn { border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); font-weight:700; font-size:13px; white-space:nowrap; cursor:pointer; touch-action:manipulation; }
+  .pbtn:disabled { opacity:.4; cursor:default; }
+  .pbtn { min-height:48px; padding:0 2px; }
   .overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
              background:rgba(10,12,18,.78); color:#fff; border-radius:8px; text-align:center; padding:16px; gap:10px; }
   .overlay.hide { display:none; }
@@ -30,50 +33,64 @@
   .overlay p { margin:0; font-size:13px; opacity:.85; line-height:1.5; }
   .btn { border:0; background:var(--accent); color:#1a1200; font-weight:700; padding:10px 22px; border-radius:999px; font-size:15px; cursor:pointer; }
   /* 操作ボタン: 上段=左右 / 逆回転・回転、下段=ゆっくり下げる / 一気に落とす(落とす系を下段にまとめ、回転との押し間違いを防ぐ) */
-  .ctrl { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:12px; }
-  .ctrl .grp { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .ctrl { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:6px; }
+  .ctrl .grp { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
   .ctrl .wide { grid-column:1 / -1; }
-  .ctrl button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; height:clamp(56px, 9vh, 72px); border-radius:14px; border:1px solid var(--line); background:var(--card); color:var(--text); touch-action:manipulation; user-select:none; padding:0; }
-  .ctrl .ic { font-size:26px; line-height:1; font-weight:700; }
-  .ctrl .lb { font-size:12px; font-weight:600; opacity:.85; }
+  .ctrl button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; height:clamp(48px, 7vh, 64px); border-radius:14px; border:1px solid var(--line); background:var(--card); color:var(--text); touch-action:manipulation; user-select:none; padding:0; }
+  .ctrl .ic { font-size:22px; line-height:1; font-weight:700; }
+  .ctrl .lb { font-size:11px; font-weight:600; opacity:.85; }
   .ctrl button:active { background:var(--accent); color:#1a1200; }
   .help { margin-top:10px; font-size:12px; color:var(--sub); text-align:center; }
+  .sprite { position:absolute; width:0; height:0; overflow:hidden; }
+  .svgi { width:1em; height:1em; vertical-align:-.125em; flex:none; }
+  .wrap { padding:4px 4px 40px; }
+  .stage { gap:4px; }
+  .side { width:clamp(60px, 15vw, 120px); gap:5px; }
+  .panel { padding:3px 4px; border-radius:8px; }
+  .panel .v { font-size:14px; }
+  .home { font-size:12px; color:var(--sub); text-decoration:none; text-align:center; padding:6px 0; }
+  #best-label { font-size:10px; color:var(--sub); text-align:center; overflow-wrap:anywhere; }
+  .ctrl { margin-top:4px; }
+  .ctrl button { height:clamp(46px, 6.5vh, 60px); }
+  .ctrl .ic { font-size:20px; }
 </style>
 </head>
 <body>
+<svg class="sprite" aria-hidden="true"><symbol id="i-back" viewBox="0 0 24 24"><path fill="currentColor" d="M11 4C9 6 6 9 3 12C6 15 9 18 11 20C12 19 12 18 11 17C10 16 9 15 8 14C12 14 17 14 20 14C22 14 22 10 20 10C17 10 12 10 8 10C9 9 10 8 11 7C12 6 12 5 11 4Z"/></symbol><symbol id="i-left" viewBox="0 0 24 24"><path fill="currentColor" d="M4 10.5C3 11 3 13 4 13.5C8 16 12 18.5 16 20.5C17.5 21 18 20 18 19C18 14 18 10 18 5C18 4 17.5 3 16 3.500C12 5.5 8 8 4 10.5Z"/></symbol><symbol id="i-right" viewBox="0 0 24 24"><path fill="currentColor" d="M20 10.5C21 11 21 13 20 13.5C16 16 12 18.5 8 20.5C6.500 21 6 20 6 19C6 14 6 10 6 5C6 4 6.500 3 8 3.500C12 5.500 16 8 20 10.500Z"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path fill="currentColor" d="M10.500 19C11 20 13 20 13.500 19C16 15 18.500 11 20.500 7C21 5.500 20 5 19 5C14 5 10 5 5 5C4 5 3 5.500 3.500 7C5.500 11 8 15 10.500 19Z"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" d="M6 5C6 3 10 3 10 5C10 10 10 14 10 19C10 21 6 21 6 19C6 14 6 10 6 5ZM14 5C14 3 18 3 18 5C18 10 18 14 18 19C18 21 14 21 14 19C14 14 14 10 14 5Z"/></symbol><symbol id="i-heart" viewBox="0 0 24 24"><path fill="currentColor" d="M12 21C7 17 2 13 2 8.500C2 5 4.500 3 7 3C9 3 11 4 12 6C13 4 15 3 17 3C19.500 3 22 5 22 8.500C22 13 17 17 12 21Z"/></symbol><symbol id="i-rot" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M19 12C19 16 16 19 12 19C8 19 5 16 5 12C5 8 8 5 12 5C15 5 17 6.500 18.500 9M19 4C19 6 19 7.500 18.500 9C17 9 15.500 9 14 8.500"/></symbol><symbol id="i-hard" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M12 3C12 6 12 11 12 15M6 10C8 12 10 14 12 16C14 14 16 12 18 10M5 21C9 21 15 21 19 21"/></symbol><symbol id="i-rotccw" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M5 12C5 16 8 19 12 19C16 19 19 16 19 12C19 8 16 5 12 5C9 5 7 6.500 5.500 9M5 4C5 6 5 7.500 5.500 9C7 9 8.500 9 10 8.500"/></symbol></svg>
 <div class="wrap">
-  <div class="top"><a href="/?tab=games">← ホームへ戻る</a><h1>🧱 テトリス</h1><span id="best-label"></span></div>
-
   <div class="stage">
     <div class="boardbox">
       <canvas id="board" width="300" height="600"></canvas>
       <div class="overlay" id="overlay">
         <h2 id="ov-title">テトリス</h2>
-        <p id="ov-msg">スマホ: 盤面をタップで回転 / 左右になぞって移動<br>下になぞってソフトドロップ / 上フリックでハードドロップ<br>PC: ←→ 移動 / ↑ 回転 / Space ハードドロップ / P ポーズ</p>
+        <p id="ov-msg">スマホ: 盤面をタップで回転 / 左右になぞって移動<br>下になぞってソフトドロップ / 上フリックでハードドロップ<br>PC: 左右キー 移動 / 上キー 回転 / Space ハードドロップ / P ポーズ</p>
         <button class="btn" id="ov-btn">スタート</button>
       </div>
     </div>
     <div class="side">
+      <a class="home" href="/?tab=games"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-back"/></svg> ホーム</a>
       <div class="panel"><div class="lb">NEXT</div><canvas id="next" width="120" height="240"></canvas></div>
       <div class="panel"><div class="lb">SCORE</div><div class="v" id="score">0</div></div>
       <div class="panel"><div class="lb">LINES</div><div class="v" id="lines">0</div></div>
       <div class="panel"><div class="lb">LEVEL</div><div class="v" id="level">1</div></div>
+      <button type="button" class="pbtn" id="pause-btn" disabled><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pause"/></svg> ポーズ</button>
+      <span id="best-label"></span>
     </div>
   </div>
 
   <div class="ctrl">
     <div class="grp">
-      <button data-act="left" aria-label="左へ移動"><span class="ic">◀</span><span class="lb">左</span></button>
-      <button data-act="right" aria-label="右へ移動"><span class="ic">▶</span><span class="lb">右</span></button>
-      <button class="wide" data-act="down" aria-label="ゆっくり下げる"><span class="ic">▼</span><span class="lb">下へ(長押しで連続)</span></button>
+      <button data-act="left" aria-label="左へ移動"><span class="ic"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-left"/></svg></span><span class="lb">左</span></button>
+      <button data-act="right" aria-label="右へ移動"><span class="ic"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right"/></svg></span><span class="lb">右</span></button>
+      <button class="wide" data-act="down" aria-label="ゆっくり下げる"><span class="ic"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-down"/></svg></span><span class="lb">下へ(長押しで連続)</span></button>
     </div>
     <div class="grp">
-      <button data-act="rotccw" aria-label="逆回転"><span class="ic">⟲</span><span class="lb">逆回転</span></button>
-      <button data-act="rot" aria-label="回転"><span class="ic">⟳</span><span class="lb">回転</span></button>
-      <button class="wide" data-act="hard" aria-label="一気に落とす"><span class="ic">⤓</span><span class="lb">一気に落とす</span></button>
+      <button data-act="rotccw" aria-label="逆回転"><span class="ic"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-rotccw"/></svg></span><span class="lb">逆回転</span></button>
+      <button data-act="rot" aria-label="回転"><span class="ic"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-rot"/></svg></span><span class="lb">回転</span></button>
+      <button class="wide" data-act="hard" aria-label="一気に落とす"><span class="ic"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-hard"/></svg></span><span class="lb">一気に落とす</span></button>
     </div>
   </div>
-  <div class="help">盤面を直接さわってもOK: タップ=回転 / 左右になぞる=移動 / 下になぞる=下へ / 上へはじく=一気に落とす<br>キーボード: ←→↓ 移動 / ↑ X 回転 / Z 逆回転 / Space ハードドロップ / P ポーズ<br><a href="/rankings">🏆 ランキングを見る</a></div>
+  <div class="help">盤面を直接さわってもOK: タップ=回転 / 左右になぞる=移動 / 下になぞる=下へ / 上へはじく=一気に落とす<br>キーボード: 左右下キー 移動 / 上キー・X 回転 / Z 逆回転 / Space ハードドロップ / P ポーズ<br><a href="/rankings">ランキングを見る</a></div>
 </div>
 
 <script nonce="{{ nonce }}">
@@ -236,23 +253,30 @@
     grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
     bag = []; queue = [take(), take(), take(), take()];
     score = 0; lines = 0; level = 1; dropAcc = 0; updateHud();
-    state = 'playing'; overlay.classList.add('hide');
+    state = 'playing'; syncPause(); overlay.classList.add('hide');
     spawn(); last = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
   }
   async function gameOver() {
     if (state === 'over') return;
-    state = 'over'; cancelAnimationFrame(raf); draw();
+    state = 'over'; syncPause(); cancelAnimationFrame(raf); draw();
     const isBest = saveBest(score);
     $('ov-title').textContent = 'GAME OVER';
-    $('ov-msg').textContent = `スコア ${score} / ${lines} ライン / Lv.${level}` + (isBest && score > 0 ? '  ★ベスト更新!' : '');
+    $('ov-msg').textContent = `スコア ${score} / ${lines} ライン / Lv.${level}` + (isBest && score > 0 ? '(ベスト更新!)' : '');
     $('ov-btn').textContent = 'もう一度'; overlay.classList.remove('hide');
     $('ov-msg').textContent += rankText(await submitScore(score, level));
   }
+  const syncPause = () => {
+    const btn = $('pause-btn');
+    btn.disabled = state !== 'playing' && state !== 'paused';
+    btn.innerHTML = state === 'paused' ? '<svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right"/></svg> 再開' : '<svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pause"/></svg> ポーズ';
+  };
   const pause = () => {
-    if (state === 'playing') { state = 'paused'; $('ov-title').textContent = 'ポーズ中'; $('ov-msg').textContent = 'Pキーか下のボタンで再開'; $('ov-btn').textContent = '再開'; overlay.classList.remove('hide'); }
+    if (state === 'playing') { state = 'paused'; cancelAnimationFrame(raf); $('ov-title').textContent = 'ポーズ中'; $('ov-msg').textContent = 'Pキーか下のボタンで再開'; $('ov-btn').textContent = '再開'; overlay.classList.remove('hide'); }
     else if (state === 'paused') { state = 'playing'; overlay.classList.add('hide'); last = performance.now(); raf = requestAnimationFrame(loop); }
+    syncPause();
   };
   $('ov-btn').onclick = () => { if (state === 'paused') pause(); else start(); };
+  $('pause-btn').onclick = e => { e.currentTarget.blur(); pause(); };   // blur: Spaceキーでボタンが再度押されないように
   document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 
   const act = a => {
@@ -297,7 +321,8 @@
 
   // 画面サイズに合わせて盤面の大きさを調整(縦長スマホで操作ボタンまで画面内に収める)
   const fit = () => {
-    const w = Math.max(150, Math.min(300, innerWidth * 0.6, (innerHeight - 300) / 2));
+    const side = document.querySelector('.side').offsetWidth;
+    const w = Math.max(150, Math.min(520, innerWidth - side - 14, (innerHeight - document.querySelector('.ctrl').offsetHeight - 16) / 2));
     document.querySelector('.boardbox').style.width = w + 'px';
   };
   fit(); addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 200));
